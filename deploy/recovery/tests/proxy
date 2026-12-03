@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Validate the real edge and backend configurations with the production Caddy image offline.
+# Neither process listens. Missing credentials must prevent validation of an enabled route.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+root=$work/wallet-recovery
+mkdir -p "$root/routes"
+for side in edge backend; do
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$side-fixture" \
+    -config deploy/recovery/ca.cnf -out "$root/$side.crt" -keyout "$root/$side.key" 2>/dev/null
+  cp "$root/$side.crt" "$root/$side-ca.pem"
+done
+validate() {
+  docker run --rm --network none --pull never --log-driver none --entrypoint caddy \
+    -e RP_ID=demousd.example -v "$PWD/$1:/etc/caddy/Caddyfile:ro" -v "$work:/data" \
+    -v "$root:/etc/recovery:ro" caddy:2.10.2-alpine \
+    adapt --config /etc/caddy/Caddyfile --validate
+}
+validate deploy/recovery/backend.Caddyfile | jq -e '
+  any(.. | objects; .client_authentication?.mode == "require_and_verify")' >/dev/null
+upstream='any(.. | objects; .handler == "reverse_proxy" and .upstreams[0].dial == "10.1.2.3:443")'
+validate deploy/proxy.conf | jq -e "($upstream) | not" >/dev/null
+sed 's/RECOVERY_PRIVATE_IP/10.1.2.3/g' deploy/recovery/edge.Caddyfile > "$root/routes/api.caddy"
+validate deploy/proxy.conf | jq -e "$upstream" >/dev/null
+rm "$root/edge.key"
+if validate deploy/proxy.conf >/dev/null 2>&1; then
+  echo 'Accepted missing edge identity' >&2; exit 1
+fi

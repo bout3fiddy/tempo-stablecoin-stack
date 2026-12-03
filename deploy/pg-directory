@@ -1,0 +1,21 @@
+# Sourced by bootstrap, the isolated restore check and the disposable init test. Linux hosts only.
+pg_private_dir() {
+  [[ -d $1 && $(realpath "$1") == "$1" && $(stat -c '%u:%g:%a' "$1") == 999:999:700 ]]
+}
+
+pg_create_parent() {
+  [[ ! -e $1 && ! -L $1 ]] || return 1
+  install -d -o 999 -g 999 -m 0700 "$1" && pg_private_dir "$1"
+}
+
+pg_existing() {
+  local parent=$1 cluster=$1/18/docker
+  # The official root entrypoint can create PGDATA then chown just its user. Its group has no
+  # access at mode 0700. The mount parent, which we provision ourselves, has an exact UID:GID.
+  pg_private_dir "$parent" &&
+    [[ -d $cluster && $(realpath "$cluster") == "$cluster" &&
+       $(stat -c '%u:%a' "$cluster") == 999:700 &&
+       $(findmnt -nro TARGET --target "$cluster") == "$(findmnt -nro TARGET --target "$parent")" &&
+       -f $cluster/PG_VERSION && ! -L $cluster/PG_VERSION &&
+       $(stat -c %u "$cluster/PG_VERSION") == 999 && $(cat "$cluster/PG_VERSION") == 18 ]]
+}

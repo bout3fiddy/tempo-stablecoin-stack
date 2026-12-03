@@ -1,0 +1,12 @@
+// Recovery folders with TypeScript but no tsconfig.json of their own, so that no project read
+// them. gate.py registers this file; when a folder gains its own project, register that instead
+// and drop the folder here.
+{
+  "extends": "../../tsconfig.json",
+  "include": [
+    "../../integration/recovery-credential/*.ts",
+    "../../integration/recovery-credential/*.tsx",
+    "../../integration/recovery-history/*.ts",
+    "../../web/env.d.ts"
+  ]
+}

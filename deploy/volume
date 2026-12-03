@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Verify a mounted, whole Nitro EBS disk against independent control-plane evidence. No mkfs/mount.
+set -euo pipefail
+: "${AWS_REGION:?set region}" "${EBS_VOLUME_ID:?set expected volume ID}"
+[[ $EBS_VOLUME_ID =~ ^vol-[a-f0-9]+$ ]]
+case "${1:-}" in
+  live) mount=/srv/demousd ;;
+  restore)
+    mount=/srv/demousd-restore
+    : "${EXPECTED_SNAPSHOT_ID:?set independent snapshot ID}"
+    [[ $EXPECTED_SNAPSHOT_ID =~ ^snap-[a-f0-9]+$ ]]
+    ;;
+  *) exit 2 ;;
+esac
+[[ $(realpath "$mount") == "$mount" && $(findmnt -nro TARGET --target "$mount") == "$mount" ]]
+dev=$(findmnt -nro SOURCE --target "$mount")
+[[ -b $dev && $(lsblk -ndo TYPE "$dev") == disk ]]
+[[ $(lsblk -ndo SERIAL "$dev" | tr -d '[:space:]-') == "${EBS_VOLUME_ID/-/}" ]]
+source "$(dirname "$0")/volume-metadata"
+metadata=$(aws ec2 describe-volumes --region "$AWS_REGION" --volume-ids "$EBS_VOLUME_ID" \
+  --query "$volume_query" \
+  --output text --no-cli-pager)
+volume_metadata_ok "$1" "$metadata" "${EXPECTED_SNAPSHOT_ID:-}"
+source "$(dirname "$0")/pg-directory"
+for dir in postgres tls; do
+  [[ ! -L $mount/$dir ]]
+  if [[ -e $mount/$dir ]]; then
+    [[ $(realpath "$mount/$dir") == "$mount/$dir" ]]
+    [[ $(findmnt -nro TARGET --target "$mount/$dir") == "$mount" ]]
+    if [[ $dir == postgres ]]; then pg_private_dir "$mount/postgres"; fi
+  fi
+done

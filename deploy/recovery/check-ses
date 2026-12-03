@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Operator preflight. Optional second mailbox selects only the IAM-bounded hosted E2E lane.
+# The sender must be sendable exactly as the authority will send it: no configuration set (the
+# runtime refuses one) and its domain DKIM-verified, so recipients can authenticate a veto notice.
+# --pending-recipient SENDER RECIPIENT (./deploy.sh infra with a demo inbox only) checks the
+# sender and sandbox sending but lets RECIPIENT await verification by ./deploy.sh inbox. When
+# SENDER is that same demo mailbox, infra creates its Stockholm domain identity (demo-inbox.tf),
+# so the sender and DKIM checks wait for ./deploy.sh inbox too. Only sending must be enabled.
+set -euo pipefail
+pending=false
+if [[ ${1:-} == --pending-recipient ]]; then
+  pending=true
+  shift
+  [[ $# == 2 ]] || exit 2
+fi
+[[ $# == 1 || $# == 2 ]] || exit 2
+bootstrap=false
+if [[ $pending == true && $1 == "$2" ]]; then bootstrap=true; fi
+export AWS_PAGER='' AWS_MAX_ATTEMPTS=3
+ses=(aws --region eu-north-1 --cli-connect-timeout 5 --cli-read-timeout 15 sesv2)
+
+for mailbox in "$@"; do
+  [[ $mailbox =~ ^[a-zA-Z0-9_+.-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]] || exit 2
+  if [[ $pending == true && $mailbox == "${2:-}" ]]; then continue; fi
+  "${ses[@]}" get-email-identity --email-identity "$mailbox" --output json |
+    jq -e '.IdentityType == "EMAIL_ADDRESS" and .VerifiedForSendingStatus == true
+      and .VerificationStatus == "SUCCESS"' >/dev/null || {
+    echo 'Recovery requires exact verified Stockholm mailbox identities.' >&2
+    exit 1
+  }
+done
+
+if [[ $bootstrap == false ]]; then
+  # server/recovery-runtime/mail.ts refuses to send for a sender with a default configuration set.
+  "${ses[@]}" get-email-identity --email-identity "$1" --output json |
+    jq -e '.ConfigurationSetName == null' >/dev/null || {
+    echo 'The recovery sender must not have a default configuration set.' >&2
+    exit 1
+  }
+
+  # Without an aligned DKIM signature a DMARC-enforcing inbox may discard the notice and its veto.
+  "${ses[@]}" get-email-identity --email-identity "${1##*@}" --output json |
+    jq -e '.IdentityType == "DOMAIN" and .VerifiedForSendingStatus == true
+      and .DkimAttributes.SigningEnabled == true and .DkimAttributes.Status == "SUCCESS"' \
+      >/dev/null || {
+    echo 'The recovery sender domain requires verified DKIM signing in Stockholm SES.' >&2
+    exit 1
+  }
+fi
+
+"${ses[@]}" get-account --output json |
+  jq -e --arg count "$#" '.SendingEnabled == true and
+    ($count == "2" or .ProductionAccessEnabled == true)' >/dev/null || {
+  echo 'Stockholm SES cannot send for the selected recovery mode.' >&2
+  exit 1
+}
+if [[ $bootstrap == true ]]; then
+  echo 'Demo mailbox and sender DKIM verification is deferred to ./deploy.sh inbox.' >&2
+elif [[ $pending == true ]]; then
+  echo 'Demo recipient verification is deferred to ./deploy.sh inbox.' >&2
+elif [[ $# == 2 ]]; then
+  echo 'Recovery mail restricted to one verified E2E recipient.' >&2
+fi

@@ -1,0 +1,31 @@
+# Persistent wallet-host overlay. Only the dedicated ENI publishes the pinned mTLS listener.
+services:
+  app:
+    ports: ['${RECOVERY_BRIDGE_IP:?}:9443:9443/tcp']
+    networks:
+      bridge-ingress: { ipv4_address: 172.30.244.2, gw_priority: 2 }
+    environment:
+      RECOVERY_BRIDGE_BIND_IP: 172.30.244.2
+      RECOVERY_EXPECTED_SIGNER: ${RECOVERY_EXPECTED_SIGNER:?}
+      RECOVERY_SESSION_SPKI: ${RECOVERY_SESSION_SPKI:?}
+      RECOVERY_GENERATION: ${RECOVERY_GENERATION:?}
+      RECOVERY_TOKEN: ${RECOVERY_TOKEN:?}
+      RECOVERY_SPONSOR: ${RECOVERY_SPONSOR:?}
+      RECOVERY_CAP_UNITS: ${RECOVERY_CAP_UNITS:?}
+    labels:
+      demousd.recovery-tls: ${RECOVERY_TLS_SHA:?}
+    volumes:
+      - type: bind
+        source: /etc/demousd/recovery-bridge
+        target: /run/secrets/recovery-bridge
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: /etc/demousd/recovery-session.key
+        target: /run/secrets/recovery-session.key
+        read_only: true
+        bind: { create_host_path: false }
+networks:
+  bridge-ingress:
+    ipam:
+      config: [{ subnet: 172.30.244.0/28, ip_range: 172.30.244.8/29 }]

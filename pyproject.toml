@@ -1,0 +1,5 @@
+[project]
+name = "demousd-contracts"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["vyper==0.4.3", "titanoboa>=0.2.8,<0.3", "hypothesis>=6,<7", "pytest>=8,<9"]

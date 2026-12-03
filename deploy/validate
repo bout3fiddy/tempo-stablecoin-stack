@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+bash deploy/compose config --quiet
+printf '%s\n' 'Compose parsed. This does not verify storage, networking, TLS or service readiness.'

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Root on the consuming machine. Return only a CSR; private keys never leave this host.
+# The operator stages the corresponding public CA before invoking this script.
+set -euo pipefail
+umask 077
+case ${1:-} in
+  edge) dir=/srv/demousd/tls/wallet-recovery; usage=sslclient ;;
+  backend) dir=/etc/demousd-recovery/backend-tls; usage=sslserver ;;
+  ledger) dir=/etc/demousd/recovery-bridge; usage=sslserver ;;
+  recovery) dir=/etc/demousd-recovery/bridge-identity; usage=sslclient ;;
+  *) exit 2 ;;
+esac
+cd "$dir"
+if [[ ! -s $1.key ]]; then
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$1.key.next"
+  mv "$1.key.next" "$1.key"
+fi
+if [[ $1 != edge ]]; then chgrp 1000 "$1.key"; chmod 0440 "$1.key"; fi
+openssl pkey -in "$1.key" -pubout > public.next
+if openssl verify -purpose "$usage" -CAfile "$1-ca.pem" "$1.crt" >/dev/null 2>&1 &&
+  openssl x509 -checkend 604800 -noout -in "$1.crt" >/dev/null &&
+  openssl x509 -pubkey -noout -in "$1.crt" | cmp -s public.next -; then
+  exit 0
+fi
+openssl req -new -key "$1.key" -subj "/CN=$1" -outform PEM

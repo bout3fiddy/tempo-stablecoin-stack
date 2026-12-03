@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# The standard wallet project and release env; add the permanent recovery overlay once configured.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+if [[ -s /etc/demousd/recovery.env ]]; then
+  exec bash deploy/compose --env-file /etc/demousd/release.env \
+    --env-file /etc/demousd/recovery.env -f deploy/recovery/app.yaml "$@"
+fi
+exec bash deploy/compose "$@"

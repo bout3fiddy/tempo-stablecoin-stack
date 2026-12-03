@@ -1,0 +1,74 @@
+# Agent state, local configuration, credentials and private material.
+.pi/
+.claude/
+.env*
+*.env
+*.env.*
+.envrc*
+.npmrc
+.aws/
+.ssh/
+.kube/
+secrets/
+.secrets/
+private/
+.private/
+credentials/
+*credentials*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+id_rsa*
+id_ed25519*
+
+# Traces, recordings and generated evidence require explicit sanitization.
+traces/
+.trace/
+*.trace
+*.trace.*
+*.jsonl
+artifacts/
+private-artifacts/
+playwright-report/
+test-results/
+*.har
+*.log
+
+# Licensed font files (Berkeley Mono): provisioned per machine/build, never committed.
+web/design/fonts/licensed/
+
+# Dependencies, caches and build outputs.
+node_modules
+.npm/
+.pnpm-store/
+.yarn/
+dist/
+build/
+coverage/
+.next/
+.vite/
+.cache/
+*.tsbuildinfo
+.venv
+venv/
+__pycache__/
+*.pyc
+
+# Local database state, backups and dumps, not migration source.
+pgdata/
+postgres-data/
+backups/
+*.dump
+*.sql.gz
+*.sqlite*
+*.bak
+
+# Editor and operating-system state.
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

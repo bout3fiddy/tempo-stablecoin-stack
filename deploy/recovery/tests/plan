@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# bash deploy/recovery/tests/plan (the push gate runs it through tools/ci/terraform.py --script).
+# Exercise the actual root and its existing mock-provider plans. No remote state or apply. The
+# copy initializes without a backend from the module's lockfile; providers come from
+# TF_PLUGIN_CACHE_DIR when it is set.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+root=$PWD/infra/hosted-staging/terraform
+
+# A plan assertion cannot observe launch order. SSM Agent fetches credentials and registers once
+# at boot, so the authority must launch after its session policy: the live host launched first.
+awk '/^resource "aws_instance" "authority" \{/,/^\}/' "$root/recovery.tf" |
+  grep -Eq '^  depends_on = \[.*aws_iam_role_policy\.authority_session[],]' || {
+  echo 'aws_instance.authority must depend on aws_iam_role_policy.authority_session' >&2
+  exit 1
+}
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/tests"
+cp "$root"/*.tf "$root/.terraform.lock.hcl" "$work"
+testfile=tests/recovery.tftest.hcl
+cp "$root/$testfile" "$work/$testfile"
+export TF_DATA_DIR=$work/.terraform
+terraform -chdir="$work" init -backend=false -input=false -lockfile=readonly -no-color >/dev/null
+cat >> "$work/$testfile" <<'HCL'
+
+run "journal_and_verified_recipient_contract" {
+  command = plan
+
+  variables {
+    wallet_recovery = {
+      sender         = "recovery@example.org"
+      key_admin_arn  = "arn:aws:iam::111111111111:role/provisioner"
+      private_cidrs  = ["10.12.16.0/24", "10.12.17.0/24"]
+      test_recipient = "holder@example.org"
+    }
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_dynamodb_table_item.authority[0].item).generation.N == "1" &&
+      aws_db_instance.authority[0].db_name == "demousd_recovery" &&
+      output.wallet_recovery.env.PGDATABASE == "demousd_recovery" &&
+      output.wallet_recovery.env.RECOVERY_PERIOD_SECONDS == "20" &&
+      output.wallet_recovery.test_recipient == "holder@example.org" &&
+      tolist(output.wallet_recovery.private_cidrs) == tolist(var.wallet_recovery.private_cidrs) &&
+      output.wallet_recovery.key_admin_arn == var.wallet_recovery.key_admin_arn &&
+      jsondecode(aws_iam_role_policy.authority[0].policy).Statement[1].Condition[
+        "ForAllValues:StringEquals"]["ses:Recipients"] == "holder@example.org"
+    )
+    error_message = "Journal DB and recipient-scoped SES policy must match the deployment."
+  }
+}
+HCL
+terraform -chdir="$work" test -filter="$testfile" -no-color

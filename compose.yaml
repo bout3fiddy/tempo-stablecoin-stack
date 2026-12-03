@@ -1,0 +1,151 @@
+name: demousd
+x-limits: &limits
+  restart: unless-stopped
+  pids_limit: 128
+  security_opt:
+    - 'no-new-privileges:true'
+  ulimits:
+    core: 0
+  # Never retain process output. Optional diagnostics use a separate app-only socket.
+  logging:
+    driver: none
+services:
+  proxy:
+    <<: *limits
+    image: caddy:2.10.2-alpine
+    cpus: 0.5
+    mem_limit: 128m
+    ports: ['443:443']
+    environment:
+      RP_ID: ${RP_ID:?set public RP hostname}
+    depends_on:
+      app:
+        condition: service_healthy
+    volumes:
+      - ./deploy/proxy.conf:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: /srv/demousd/tls
+        target: /data
+        bind: { create_host_path: false }
+    networks: [edge]
+  app:
+    <<: *limits
+    restart: 'on-failure:3'
+    stop_grace_period: 35s
+    image: demousd-app:${RELEASE_ID:?set unique reviewed build tag}
+    build:
+      context: .
+      args:
+        VITE_DEMOUSD_DEPLOYMENT: ${VITE_DEMOUSD_DEPLOYMENT:?set public browser projection}
+        MANIFEST_SHA256: ${MANIFEST_SHA256:?set reviewed manifest digest}
+    cpus: 1.5
+    mem_limit: 768m
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, DAC_OVERRIDE]
+    environment:
+      SPONSOR_GAS_LIMIT: ${SPONSOR_GAS_LIMIT:?set reviewed gas limit}
+      SPONSOR_FEE_PER_GAS_LIMIT: ${SPONSOR_FEE_PER_GAS_LIMIT:?set reviewed gas price ceiling}
+      SPONSOR_PRIORITY_LIMIT: ${SPONSOR_PRIORITY_LIMIT:?set reviewed priority price ceiling}
+      SPONSOR_WALLET_DAY_UNITS: ${SPONSOR_WALLET_DAY_UNITS:?set reviewed daily wallet ceiling}
+      ISSUER_MINIMUM_UNITS: ${ISSUER_MINIMUM_UNITS:?set reviewed issuer floor}
+      RP_ID: ${RP_ID:?set public RP hostname}
+      ORIGIN: ${ORIGIN:?set exact HTTPS origin}
+      DEMOUSD_ROLE_CHECKPOINT_SHA256: ${DEMOUSD_ROLE_CHECKPOINT_SHA256:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      edge: { gw_priority: 1 }
+      ledger: {}
+    secrets: [issuer, sponsor, admin, service, migrator]
+    volumes:
+      - type: bind
+        source: /etc/demousd/public
+        target: /run/deployment
+        read_only: true
+        bind: { create_host_path: false }
+      # The pool broker relay's socket and pinned configuration (deploy/pool-broker), app only.
+      # The host keeps the directory (tmpfiles); the app reaches no credentials through it.
+      - type: bind
+        source: /run/demousd-pool-broker
+        target: /run/pool-broker
+        read_only: true
+        bind: { create_host_path: false }
+    healthcheck:
+      test: [CMD, node, deploy/runtime/health.ts]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 310s
+  maintenance:
+    <<: *limits
+    profiles: [maintenance]
+    restart: 'no'
+    image: demousd-app:${RELEASE_ID:?set reviewed build tag}
+    entrypoint: [node, --import, tsx, deploy/runtime/catch-up.ts]
+    user: '1000:1000'
+    read_only: true
+    init: true
+    cpus: 1.5
+    mem_limit: 768m
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    environment:
+      RP_ID: ${RP_ID:?set public RP hostname}
+      ORIGIN: ${ORIGIN:?set exact HTTPS origin}
+      DEMOUSD_ROLE_CHECKPOINT_SHA256: ${DEMOUSD_ROLE_CHECKPOINT_SHA256:-}
+    networks:
+      edge: { gw_priority: 1 }
+      ledger: {}
+    secrets: [service]
+    volumes:
+      - type: bind
+        source: /etc/demousd/public
+        target: /run/deployment
+        read_only: true
+        bind: { create_host_path: false }
+  db:
+    <<: *limits
+    image: postgres:18.7-trixie
+    cpus: 1.5
+    mem_limit: 1g
+    shm_size: 128m
+    stop_grace_period: 60s
+    environment:
+      POSTGRES_DB: demousd
+      POSTGRES_PASSWORD_FILE: /run/secrets/bootstrap
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=peer
+    command:
+      - postgres
+      - -c
+      - log_min_error_statement=panic
+      - -c
+      - log_error_verbosity=terse
+    secrets: [bootstrap, migrator, service]
+    networks: [ledger]
+    volumes:
+      - ./deploy/init.sql:/docker-entrypoint-initdb.d/10-demousd.sql:ro
+      - type: bind
+        source: /srv/demousd/postgres
+        target: /var/lib/postgresql
+        bind: { create_host_path: false }
+    healthcheck:
+      test: [CMD, pg_isready, -q, -h, 127.0.0.1, -d, demousd, -U, postgres]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+networks:
+  edge: {}
+  ledger: { internal: true }
+secrets:
+  issuer: { file: /run/demousd/issuer }
+  sponsor: { file: /run/demousd/sponsor }
+  admin: { file: /run/demousd/admin }
+  bootstrap: { file: /run/demousd/bootstrap }
+  migrator: { file: /run/demousd/migrator }
+  service: { file: /run/demousd/service }

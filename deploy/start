@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+# No launch arguments, env-file sourcing, xtrace or fallback HTTP service.
+test "$#" -eq 0
+timeout 150 node --import tsx deploy/runtime/check.ts
+exec setpriv --reuid=node --regid=node --clear-groups --no-new-privs \
+  node --import tsx deploy/runtime/serve.ts

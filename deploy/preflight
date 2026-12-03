@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Attached, read-only; no service ports, startup of dependencies, app launch or persistent logs.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ $# == 0 ]]
+exec bash deploy/compose run --rm -T --no-deps --pull never --entrypoint timeout app \
+  150 node --import tsx deploy/runtime/check.ts --preflight

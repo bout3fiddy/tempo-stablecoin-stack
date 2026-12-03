@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# On a Docker host with caddy:2.10.2-alpine, openssl, jq and curl, from this checkout:
+#   bash deploy/recovery/tests/private-proxy
+# Start the recovery host's private-proxy as production starts it; tests/proxy only adapts the
+# Caddyfile. The container settings come from `docker compose config` of the real
+# deploy/recovery/compose.yaml: user, capability sets, no-new-privileges, init, read-only root,
+# tmpfs mounts, image command and the backend.Caddyfile bind at /etc/caddy/Caddyfile. Only host
+# paths change. Fixture identities sit in a volume with the operator's owners and modes
+# (operator recovery_leaf, leaf): directory root:1000 0750, backend.key root:1000 0440, public
+# files 0444. /run/demousd-recovery is 1000:1000 0750 as start's tmpfiles line makes it, and a
+# fixture upstream running as UID 1000, like the authority, serves its Unix socket. The published
+# port binds loopback instead of the private address. No AWS, authority image or wallet host.
+# Checks: the edge identity reaches /readyz (204) and forwarded API paths; an anonymous client and
+# a client from another CA fail the handshake; other paths get 404. Control: the same container
+# with an empty capability bounding set must exit 1 before serving. Caddy's binary has a file
+# capability, and that was Stockholm's repeated private-proxy exit 1.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+image=caddy:2.10.2-alpine
+work=$(mktemp -d)
+name=recovery-proxy-$(basename "$work" | tr -dc 'a-z0-9')
+cleanup() {
+  docker rm -fv "$name-proxy" "$name-control" "$name-upstream" >/dev/null 2>&1 || :
+  docker volume rm "$name-tls" "$name-run" >/dev/null 2>&1 || :
+  docker network rm "$name" >/dev/null 2>&1 || :
+  rm -rf "$work"
+}
+trap cleanup EXIT
+for tool in docker openssl jq curl; do command -v "$tool" >/dev/null; done
+docker image inspect --format '{{.Id}}' "$image" >/dev/null
+
+# Every variable the compose file requires gets a fixture value; the private address is loopback.
+grep -oE '\$\{[A-Z][A-Z0-9_]*(:\?|:-|-)' deploy/recovery/compose.yaml |
+  sed -E 's/^\$\{([A-Z0-9_]+).*/\1/' | sort -u | while IFS= read -r variable; do
+  if [[ $variable == RECOVERY_PRIVATE_IP ]]; then
+    echo 'RECOVERY_PRIVATE_IP=127.0.0.1'
+  else
+    echo "$variable=fixture"
+  fi
+done > "$work/runtime.env"
+service=$(env -i HOME="$HOME" PATH="$PATH" ${DOCKER_HOST:+DOCKER_HOST=$DOCKER_HOST} \
+  ${DOCKER_CONTEXT:+DOCKER_CONTEXT=$DOCKER_CONTEXT} ${DOCKER_CONFIG:+DOCKER_CONFIG=$DOCKER_CONFIG} \
+  docker compose \
+  --env-file "$work/runtime.env" -f deploy/recovery/compose.yaml config --format json |
+  jq -ce '.services["private-proxy"]')
+
+# The settings this test runs must be the hardened ones; refuse to test a widened service.
+jq -e --arg image "$image" '
+  .image == $image and .user == "1000:1000" and .read_only == true and .init == true
+  and .command == null and .entrypoint == null and .privileged != true
+  and .cap_drop == ["ALL"] and ((.cap_add // []) - ["NET_BIND_SERVICE"]) == []
+  and any(.security_opt[]; . == "no-new-privileges:true")
+  and (.ports | length == 1) and .ports[0].host_ip == "127.0.0.1" and .ports[0].target == 8443
+  and ([.volumes[].target] | sort) == ["/etc/caddy/Caddyfile", "/etc/recovery", "/run/recovery"]
+  and all(.volumes[]; .type == "bind" and .read_only == true)' <<< "$service" >/dev/null || {
+  echo 'Unexpected private-proxy service settings in deploy/recovery/compose.yaml' >&2
+  exit 1
+}
+caddyfile=$(jq -er '.volumes[] | select(.target == "/etc/caddy/Caddyfile") | .source' \
+  <<< "$service")
+cmp -s "$caddyfile" deploy/recovery/backend.Caddyfile
+
+# docker run arguments from the resolved service, one per line (bash 3 has no mapfile).
+settings() { # settings SERVICE_JSON
+  jq -r '"--user", .user, "--pids-limit", (.pids_limit | tostring),
+    (if .read_only then "--read-only" else empty end), (if .init then "--init" else empty end),
+    ((.cap_drop // [])[] | ("--cap-drop", .)), ((.cap_add // [])[] | ("--cap-add", .)),
+    ((.security_opt // [])[] | ("--security-opt", .)), ((.tmpfs // [])[] | ("--tmpfs", .))' \
+    <<< "$1"
+}
+start_proxy() { # start_proxy CONTAINER SERVICE_JSON
+  local arguments=() argument
+  while IFS= read -r argument; do arguments+=("$argument"); done < <(settings "$2")
+  ((${#arguments[@]} >= 10)) || { echo 'Could not read the service settings' >&2; exit 1; }
+  docker run -d --name "$1" --pull never --log-driver none --network "$name" \
+    -p 127.0.0.1::8443 "${arguments[@]}" -v "$caddyfile:/etc/caddy/Caddyfile:ro" \
+    -v "$name-tls:/etc/recovery:ro" -v "$name-run:/run/recovery:ro" "$image" >/dev/null
+}
+
+# The operator's PKI shape: one CA per identity, EC P-256 leaves with its extensions.
+pki=$work/pki
+mkdir "$pki"
+authority() { # authority NAME
+  openssl req -new -newkey rsa:2048 -nodes -x509 -sha256 -days 1 -subj "/CN=fixture-$1" \
+    -keyout "$pki/$1-ca.key" -out "$pki/$1-ca.pem" -config deploy/recovery/ca.cnf >/dev/null 2>&1
+}
+leaf() { # leaf NAME CA USAGE [SAN]
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$pki/$1.key" 2>/dev/null
+  openssl req -new -key "$pki/$1.key" -subj "/CN=$1" -out "$pki/$1.csr" 2>/dev/null
+  {
+    echo 'basicConstraints=critical,CA:FALSE'
+    echo 'keyUsage=critical,digitalSignature'
+    echo "extendedKeyUsage=$3"
+    if [[ -n ${4:-} ]]; then echo "subjectAltName=DNS:$4"; fi
+  } > "$pki/$1.ext"
+  openssl x509 -req -in "$pki/$1.csr" -sha256 -days 1 -extfile "$pki/$1.ext" \
+    -CA "$pki/$2-ca.pem" -CAkey "$pki/$2-ca.key" -set_serial "0x$(openssl rand -hex 16)" \
+    -out "$pki/$1.crt" 2>/dev/null
+}
+authority backend
+authority edge
+authority ledger
+leaf backend backend serverAuth recovery.internal
+leaf edge edge clientAuth
+leaf foreign ledger clientAuth
+
+docker network create "$name" >/dev/null
+docker volume create "$name-tls" >/dev/null
+docker volume create "$name-run" >/dev/null
+docker run --rm --network none --pull never --log-driver none --entrypoint sh \
+  -v "$name-tls:/tls" -v "$name-run:/socket" -v "$pki:/pki:ro" "$image" -ec '
+    chown 0:1000 /tls
+    chmod 0750 /tls
+    install -o 0 -g 1000 -m 0440 /pki/backend.key /tls/backend.key
+    for file in backend.crt backend-ca.pem edge-ca.pem; do
+      install -o 0 -g 0 -m 0444 "/pki/$file" "/tls/$file"
+    done
+    chown 1000:1000 /socket
+    chmod 0750 /socket'
+
+# The upstream answers 204 only for /readyz with the Host the proxy rewrites, 418 otherwise.
+cat > "$work/upstream.Caddyfile" <<'CADDY'
+{
+	admin off
+	auto_https off
+}
+http:// {
+	bind unix//run/recovery/http.sock
+	@ready {
+		path /readyz
+		host demousd.example
+	}
+	respond @ready 204
+	respond 418
+}
+CADDY
+docker run -d --name "$name-upstream" --pull never --log-driver none --network none \
+  --user 1000:1000 --read-only --tmpfs /config:uid=1000,gid=1000 \
+  --tmpfs /data:uid=1000,gid=1000 -v "$name-run:/run/recovery" \
+  -v "$work/upstream.Caddyfile:/etc/caddy/Caddyfile:ro" "$image" >/dev/null
+for ((i = 0; i < 30; i++)); do
+  if docker exec "$name-upstream" test -S /run/recovery/http.sock; then break; fi
+  sleep 1
+done
+((i < 30)) || { echo 'Fixture upstream did not open its socket' >&2; exit 1; }
+
+start_proxy "$name-proxy" "$service"
+port=$(docker port "$name-proxy" 8443/tcp | sed -n 's/^127\.0\.0\.1:\([0-9]*\)$/\1/p' | head -n 1)
+[[ $port =~ ^[0-9]{1,5}$ ]] || { echo 'No published private-proxy port' >&2; exit 1; }
+probe() { # probe PATH [CURL OPTION...] -> HTTP status; 000 when no exchange completed
+  local path=$1
+  shift
+  curl --disable --silent --max-time 4 --noproxy '*' \
+    --resolve "recovery.internal:$port:127.0.0.1" --cacert "$pki/backend-ca.pem" \
+    -o /dev/null -w '%{http_code}' "$@" "https://recovery.internal:$port$path" || :
+}
+edge=(--cert "$pki/edge.crt" --key "$pki/edge.key")
+ready=''
+for ((i = 0; i < 20; i++)); do
+  state=$(docker inspect -f '{{.State.Running}} {{.State.ExitCode}}' "$name-proxy")
+  if [[ $state != 'true '* ]]; then
+    echo "The production private-proxy settings exited ${state#* } before serving" >&2
+    exit 1
+  fi
+  ready=$(probe /readyz "${edge[@]}")
+  if [[ $ready == 204 ]]; then break; fi
+  sleep 1
+done
+[[ $ready == 204 ]] || { echo "Edge identity got $ready from /readyz" >&2; exit 1; }
+[[ $(probe /api/recovery/status "${edge[@]}") == 418 ]] ||
+  { echo 'The API path did not reach the upstream socket' >&2; exit 1; }
+[[ $(probe /other "${edge[@]}") == 404 ]] || { echo 'An unlisted path was served' >&2; exit 1; }
+[[ $(probe /readyz) == 000 ]] || { echo 'Accepted an anonymous TLS client' >&2; exit 1; }
+[[ $(probe /readyz --cert "$pki/foreign.crt" --key "$pki/foreign.key") == 000 ]] ||
+  { echo 'Accepted a client identity from another CA' >&2; exit 1; }
+echo 'Private proxy served mTLS readiness under the production service settings'
+
+# Control: the same settings without the one bounding capability cannot exec Caddy at all.
+start_proxy "$name-control" "$(jq -c '.cap_add = []' <<< "$service")"
+for ((i = 0; i < 20; i++)); do
+  state=$(docker inspect -f '{{.State.Running}} {{.State.ExitCode}}' "$name-control")
+  if [[ $state != 'true '* ]]; then break; fi
+  sleep 1
+done
+[[ $state == 'false 1' ]] || {
+  echo "Control with an empty bounding set ended as '$state', not exit 1" >&2
+  exit 1
+}
+echo 'An empty capability bounding set stopped Caddy with exit 1 (expected)'

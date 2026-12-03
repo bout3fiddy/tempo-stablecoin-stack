@@ -1,0 +1,36 @@
+{
+	admin off
+	auto_https off
+	log {
+		output discard
+	}
+}
+
+# A dedicated client CA signs only the deployment's edge leaf. recovery.internal is a TLS SAN,
+# not DNS: the existing proxy dials the private IP. Never expose a signer, probe or SQL endpoint.
+https://:8443 {
+	tls /etc/recovery/backend.crt /etc/recovery/backend.key {
+		client_auth {
+			mode require_and_verify
+			trust_pool file {
+				pem_file /etc/recovery/edge-ca.pem
+			}
+		}
+	}
+	@public {
+		host recovery.internal
+		path /api/recovery/* /readyz
+	}
+	handle @public {
+		request_body {
+			max_size 256KB
+		}
+		reverse_proxy unix//run/recovery/http.sock {
+			header_up Host demousd.example
+			header_up X-Forwarded-Host demousd.example
+		}
+	}
+	handle {
+		respond 404
+	}
+}

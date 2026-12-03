@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Check actual host bindings; an external client must check AWS ingress separately.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${RP_ID:?set release RP hostname}"
+engine() { docker --host unix:///var/run/docker.sock "$@"; }
+for service in db app proxy; do
+  id=$(bash deploy/compose ps -q "$service")
+  [[ -n $id && $(engine inspect -f '{{.State.Running}}' "$id") == true ]]
+  ports=$(engine port "$id")
+  if [[ $service == proxy ]]; then
+    [[ -n $ports ]]
+    while IFS= read -r binding; do
+      [[ $binding == '443/tcp -> 0.0.0.0:443' || $binding == '443/tcp -> [::]:443' ]]
+    done <<< "$ports"
+  else
+    [[ -z $ports && $(engine inspect -f '{{.State.Health.Status}}' "$id") == healthy ]]
+  fi
+done
+status=$(curl --proto '=https' -sS --fail --max-time 10 --resolve "$RP_ID:443:127.0.0.1" \
+  -o /dev/null -w '%{http_code}' "https://$RP_ID/health/ready")
+[[ $status == 204 ]]
+printf '%s\n' 'Local TLS readiness and published port checks passed.'

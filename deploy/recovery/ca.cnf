@@ -1,0 +1,10 @@
+[req]
+distinguished_name = dn
+x509_extensions = ca
+
+[dn]
+
+[ca]
+basicConstraints = critical,CA:TRUE,pathlen:0
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash

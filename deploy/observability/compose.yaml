@@ -1,0 +1,58 @@
+services:
+  app:
+    environment:
+      DEMOUSD_DIAGNOSTICS: socket
+    volumes:
+      - type: volume
+        source: diagnostic-socket
+        target: /tmp/demousd-diagnostics
+        read_only: true
+        volume: { nocopy: true }
+  collector:
+    # Explicit service target only: activation failures cannot abort a normal app/stack start.
+    profiles: [diagnostic-writer]
+    image: node:24.14.0-bookworm-slim
+    entrypoint: [node, --max-old-space-size=32, /collector/main.mjs]
+    user: '24001:1000'
+    group_add: ['24001']
+    restart: 'on-failure:3'
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    ulimits: { core: 0, nofile: 128 }
+    mem_limit: 96m
+    pids_limit: 32
+    cpus: 0.25
+    logging: { driver: none }
+    networks: [diagnostic-egress]
+    tmpfs: ['/tmp:size=1m,uid=24001,gid=24001,mode=0700,noexec,nosuid,nodev']
+    volumes:
+      - type: volume
+        source: diagnostic-socket
+        target: /tmp/demousd-diagnostics
+        volume: { nocopy: true }
+      - type: bind
+        source: ./deploy/observability/collector
+        target: /collector
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: /run/demousd-diagnostic-writer
+        target: /writer
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: /etc/demousd/diagnostics.env
+        target: /diagnostics.env
+        read_only: true
+        bind: { create_host_path: false }
+volumes:
+  diagnostic-socket:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: uid=24001,gid=1000,mode=0710,size=64k,noexec,nosuid,nodev
+networks:
+  diagnostic-egress: {}

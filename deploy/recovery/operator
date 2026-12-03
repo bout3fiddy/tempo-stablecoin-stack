@@ -1,0 +1,865 @@
+# Sourced only by deploy.sh for an explicitly configured authority. Same deploy lock and SSM lane.
+AUTHORITY_BUILD_INPUTS='Dockerfile.recovery package.json package-lock.json tsconfig.json
+  chain shared server/recovery-credential server/recovery-mail server/recovery-kms
+  server/recovery-store server/recovery-service server/recovery-runtime server/recovery-bridge
+  server/recovery-promotion server/relay server/submission
+  server/pool-funding/aws.ts server/pool-funding/terms.ts server/pool-funding/contract.ts'
+
+recovery_ses() { # recovery_ses COMMAND
+  local sender recipient demo
+  sender=$(jq -er '.sender' <<< "$RECOVERY_INPUT")
+  recipient=$(jq -r '.test_recipient // ""' <<< "$RECOVERY_INPUT")
+  demo=$(jq -r '.demo_inbox // false' <<< "$RECOVERY_INPUT")
+  if [[ $1 == infra && $demo == true ]]; then
+    # Infra creates the demo mailbox, so ./deploy.sh inbox verifies its recipient afterwards. A
+    # sender that is the same mailbox is bootstrapped too: its domain identity comes from infra.
+    # Without test_recipient the demo mailbox is the sender. Every command that can start the
+    # authority still requires both verified.
+    bash "$REPO/deploy/recovery/check-ses" --pending-recipient "$sender" "${recipient:-$sender}"
+  elif [[ -z $recipient ]]; then
+    # Open recipients: the sender alone, and Stockholm SES out of its sandbox.
+    bash "$REPO/deploy/recovery/check-ses" "$sender" || {
+      if [[ $demo == true ]]; then note 'verify the demo mailbox with ./deploy.sh inbox first'; fi
+      return 1
+    }
+  else
+    bash "$REPO/deploy/recovery/check-ses" "$sender" "$recipient" || {
+      if [[ $demo == true ]]; then note 'verify the demo mailbox with ./deploy.sh inbox first'; fi
+      return 1
+    }
+  fi
+}
+
+recovery_output() {
+  TF_DATA_DIR="$STATE/tfdata" terraform -chdir="$REPO/infra/hosted-staging/terraform" output \
+    -json "$1"
+}
+
+current_edge() {
+  recovery_output inventory | jq -er --arg run "$RUN_ID" --arg account "$ACCOUNT_ID" '
+    select(.run_id == $run and .account_id == $account and .region == "eu-north-1"
+      and .phase == "active" and .restore_volume_ids == [] and (.instance_ids | length == 1))
+    | .instance_ids[0] | select(test("^i-[a-f0-9]{17}$"))'
+}
+
+withdraw_current_route() {
+  local INSTANCE
+  # No previously deployed edge on first provisioning. Never apply infra from an error handler.
+  [[ -s $STATE/inventory.json ]] || return 0
+  INSTANCE=$(current_edge) || die 'cannot identify active wallet host to withdraw recovery'
+  close_recovery_edge
+}
+
+recovery_coordinates() {
+  EDGE_INSTANCE=$(current_edge) || die 'not the active wallet'
+  [[ $EDGE_INSTANCE == "$INSTANCE" ]] || die 'wallet host changed; refresh infra'
+  COORD=$(recovery_output wallet_recovery) ||
+    die 'no recovery Terraform output; run ./deploy.sh infra'
+  jq -e --arg domain "$DOMAIN" --arg region "$AWS_REGION" --argjson input "$RECOVERY_INPUT" \
+    --arg account "$ACCOUNT_ID" '
+    .env.AWS_REGION == $region and .env.RP_ID == $domain and .env.ORIGIN == ("https://"+$domain)
+    and (($input.recovery_period_seconds // 20) as $period |
+      ($period | type) == "number" and $period == ($period | floor) and
+      $period >= 1 and $period <= 604800 and .env.RECOVERY_PERIOD_SECONDS == ($period | tostring))
+    and (.env.RECOVERY_SES_CONFIGURATION_SET | test("^[A-Za-z0-9_-]{1,64}$"))
+    and (.env.RECOVERY_DELIVERY_QUEUE_URL | test("^https://sqs\\.eu-north-1\\.amazonaws\\.com/"
+      + $account + "/[A-Za-z0-9_-]{1,80}$"))
+    and (.delivery_topic_arn | test("^arn:aws:sns:eu-north-1:" + $account + ":[A-Za-z0-9_-]+$"))
+    and ((.demo_inbox != null) == ($input.demo_inbox // false))
+    and .env.PGDATABASE == "demousd_recovery" and .env.PGUSER == "recovery_service"
+    and .env.PGPORT == "5432" and .env.PGSSLMODE == "verify-full"
+    and (.env.PGHOST | test("^[a-z0-9.-]+\\.eu-north-1\\.rds\\.amazonaws\\.com$"))
+    and (.env.RECOVERY_DB_RESOURCE_ID | test("^db-[A-Z0-9]+$"))
+    and (.private_cidrs | type == "array" and length == 2)
+    and .private_cidrs == $input.private_cidrs
+    and (.key_admin_arn | type == "string") and .key_admin_arn == $input.key_admin_arn
+    and .env.RECOVERY_SES_FROM == $input.sender and .test_recipient == $input.test_recipient
+    and (.instance_id | test("^i-[a-f0-9]{17}$"))
+    and (.private_ip | split(".") | length == 4 and all(.[]; test("^[0-9]{1,3}$") and
+      (tonumber <= 255)))' <<< "$COORD" >/dev/null ||
+    die 'unexpected recovery outputs; re-plan infra'
+  AUTHORITY_INSTANCE=$(jq -er '.instance_id' <<< "$COORD")
+  [[ $AUTHORITY_INSTANCE != "$EDGE_INSTANCE" ]] || die 'recovery and wallet host must be distinct'
+  RECOVERY_PRIVATE_IP=$(jq -er '.private_ip' <<< "$COORD")
+  RECOVERY_KMS_KEY_ARN=$(jq -er '.env.RECOVERY_KMS_KEY_ARN' <<< "$COORD")
+  local uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+  [[ $RECOVERY_KMS_KEY_ARN =~ ^arn:aws:kms:eu-north-1:$ACCOUNT_ID:key/$uuid$ ]] ||
+    die 'expected the canonical Stockholm KMS key ARN'
+  recovery_authority_ready
+}
+
+# Every command that reaches the authority does so over SSM. Its agent registers only with role
+# credentials that allow ssm:UpdateInstanceInformation (wallet-recovery-session, recovery.tf).
+# Wait a bounded 30 polls 10 s apart, then explain the cause instead of queueing commands the
+# host would never receive. Infra and inbox never call this: they work while it is offline.
+AUTHORITY_SSM_POLLS=30
+AUTHORITY_SSM_POLL_SECONDS=10
+
+recovery_authority_ready() {
+  local ping=unknown poll status policy bound=$((AUTHORITY_SSM_POLLS * AUTHORITY_SSM_POLL_SECONDS))
+  [[ $AUTHORITY_INSTANCE =~ ^i-[a-f0-9]{17}$ ]] || die 'unknown recovery instance'
+  for poll in $(seq 1 "$AUTHORITY_SSM_POLLS"); do
+    ping=$(aws ssm describe-instance-information \
+      --filters "Key=InstanceIds,Values=$AUTHORITY_INSTANCE" \
+      --query 'InstanceInformationList[0].PingStatus' --output text) || ping=unknown
+    [[ $ping != Online ]] || return 0
+    ((poll > 1)) || note "waiting up to ${bound}s for authority $AUTHORITY_INSTANCE to reach SSM"
+    ((poll == AUTHORITY_SSM_POLLS)) || sleep "$AUTHORITY_SSM_POLL_SECONDS"
+  done
+
+  # Diagnose only after the bound. A failed read reports unknown rather than hiding the cause.
+  status=$(aws ec2 describe-instance-status --instance-ids "$AUTHORITY_INSTANCE" \
+    --include-all-instances --output text --query \
+    'InstanceStatuses[0].[InstanceState.Name,SystemStatus.Status,InstanceStatus.Status]') ||
+    status=unknown
+  policy=$(aws iam get-role-policy --role-name "$RUN_ID-wallet-recovery" \
+    --policy-name wallet-recovery-session --query PolicyName --output text 2>/dev/null) ||
+    policy=missing
+  note "authority $AUTHORITY_INSTANCE after ${bound}s: EC2 ${status//$'\t'/ }, SSM $ping," \
+    "session policy $policy"
+  [[ ${status%%$'\t'*} == running ]] ||
+    die "authority $AUTHORITY_INSTANCE is not running; Terraform owns it: run ./deploy.sh infra"
+  [[ $policy == wallet-recovery-session ]] ||
+    die 'the authority role cannot register with SSM; run ./deploy.sh infra to grant it'
+  if [[ $ping == None ]]; then
+    note 'SSM Agent reads role credentials at boot and, when refused, retries on a growing backoff.'
+    note 'A host launched before its role could register may stay unregistered for a long time.'
+    note 'It never registered, so nothing was deployed to it: rebooting it loses no state.'
+    die "authority never registered with SSM; reboot $AUTHORITY_INSTANCE, then rerun this command"
+  fi
+  die "authority lost SSM ($ping); check its NAT route and SSM Agent, then rerun this command"
+}
+
+# Only the dedicated instance role can read/sign with this KMS key. Normalize the public SEC1 pin.
+step_recovery_key() {
+  local INSTANCE=$AUTHORITY_INSTANCE spki
+  spki=$(remote 60 '' "bash -s -- '$RECOVERY_KMS_KEY_ARN' <<'PUBLIC_KEY'
+$(cat "$REPO/deploy/recovery/public-key")
+PUBLIC_KEY")
+  (cd "$REPO" && node --input-type=module - "$spki" <<'JS'
+import { createPublicKey } from 'node:crypto'
+const key = createPublicKey({ key: Buffer.from(process.argv[2], 'base64'), type: 'spki',
+  format: 'der' }).export({ format: 'jwk' })
+if (key.kty !== 'EC' || key.crv !== 'secp256k1') throw Error('Unexpected KMS key type')
+const coord = x => Buffer.from(x, 'base64url').toString('hex')
+console.log(`0x04${coord(key.x)}${coord(key.y)}`)
+JS
+  )
+}
+
+recovery_challenge() {
+  local INSTANCE=$AUTHORITY_INSTANCE der public_key
+  [[ ${RECOVERY_EXPECTED_SIGNER:-} =~ ^0x04[0-9a-f]{128}$ ]] ||
+    die 'pin RECOVERY_EXPECTED_SIGNER (lowercase uncompressed SEC1)'
+  public_key=$(step_recovery_key)
+  [[ $public_key == "$RECOVERY_EXPECTED_SIGNER" ]] || die 'unexpected recovery signer'
+  # A fixed non-transaction challenge. No arbitrary digest input, response bytes or IAM on edge.
+  der=$(remote 60 '' "$(vars RECOVERY_KMS_KEY_ARN)
+    printf %s 'demoUSD:deployment:wallet-recovery:v1' | openssl dgst -sha256 -binary |
+      aws --region eu-north-1 kms sign --key-id \"\$RECOVERY_KMS_KEY_ARN\" \\
+        --message fileb:///dev/stdin --message-type DIGEST --signing-algorithm ECDSA_SHA_256 \\
+        --query Signature --output text")
+  (cd "$REPO" && node --import tsx --input-type=module - "$public_key" "$der" <<'JS'
+import { sha256, stringToHex } from 'viem'
+import { publicKeyToAddress } from 'viem/accounts'
+import { kmsApproval } from './chain/recovery/approvals.ts'
+const challenge = sha256(stringToHex('demoUSD:deployment:wallet-recovery:v1'))
+kmsApproval(challenge, publicKeyToAddress(process.argv[2]), Buffer.from(process.argv[3], 'base64'))
+JS
+  ) || die 'authority failed the public signing challenge'
+}
+
+# Delivery evidence must be authenticated before the authority starts. The notice set publishes
+# untracked events with Delivery enabled, as mail.ts requires, and neither host can write an event
+# to the topic or the queue. An unexpectedly accepted probe is no SES event and the authority
+# discards it, but the rollout stops.
+recovery_delivery() {
+  local notice_set queue topic instance out
+  notice_set=$(jq -er '.env.RECOVERY_SES_CONFIGURATION_SET' <<< "$COORD")
+  queue=$(jq -er '.env.RECOVERY_DELIVERY_QUEUE_URL' <<< "$COORD")
+  topic=$(jq -er '.delivery_topic_arn' <<< "$COORD")
+  aws sesv2 get-configuration-set-event-destinations --configuration-set-name "$notice_set" \
+    --output json | jq -e '.EventDestinations | length >= 1 and length <= 4
+      and all(.[]; all(.MatchingEventTypes[]; IN("SEND", "REJECT", "BOUNCE", "COMPLAINT",
+        "DELIVERY", "DELIVERY_DELAY", "RENDERING_FAILURE")))
+      and any(.[]; .Enabled == true and any(.MatchingEventTypes[]; . == "DELIVERY"))' \
+    >/dev/null || die 'the recovery notice set must publish untracked Delivery events'
+  aws sesv2 get-configuration-set --configuration-set-name "$notice_set" --output json |
+    jq -e '.VdmOptions.DashboardOptions.EngagementMetrics == "DISABLED"' >/dev/null ||
+    die 'the recovery notice set must disable engagement tracking'
+  for instance in "$EDGE_INSTANCE" "$AUTHORITY_INSTANCE"; do
+    out=$(INSTANCE=$instance remote 60 '' "$(vars queue topic)
+      probe='{\"probe\":\"deploy.sh\"}'
+      if aws --region eu-north-1 sqs send-message --queue-url \"\$queue\" \\
+        --message-body \"\$probe\" >/dev/null 2>\"\$W/probe\"; then echo injected; exit 0; fi
+      grep -q AccessDenied \"\$W/probe\" || { cat \"\$W/probe\"; exit 1; }
+      if aws --region eu-north-1 sns publish --topic-arn \"\$topic\" \\
+        --message \"\$probe\" >/dev/null 2>\"\$W/probe\"; then echo injected; exit 0; fi
+      grep -q AuthorizationError \"\$W/probe\" || { cat \"\$W/probe\"; exit 1; }
+      echo refused") || die 'could not probe recovery delivery isolation'
+    [[ $out == refused ]] || die "host $instance can inject recovery delivery events"
+  done
+}
+
+recovery_ca() {
+  RDS_CA=$RUN_DIR/recovery/rds-ca.pem
+  [[ ${RECOVERY_RDS_CA_SHA256:-} =~ ^[0-9a-f]{64}$ && -s $RDS_CA &&
+    $(sha "$RDS_CA") == "$RECOVERY_RDS_CA_SHA256" ]] || die 'supply the pinned Stockholm RDS CA'
+}
+
+# Read the external incarnation, never infer it from SQL, cached outputs or an environment flag.
+recovery_fence() {
+  local table db_id
+  table=$(jq -er '.env.RECOVERY_FENCE_TABLE' <<< "$COORD")
+  db_id=$(jq -er '.env.RECOVERY_DB_RESOURCE_ID' <<< "$COORD")
+  aws dynamodb get-item --output json --consistent-read --table-name "$table" \
+    --key '{"scope":{"S":"wallet-recovery"}}' | jq -er --arg db "$db_id" '
+      .Item | select(.db_id.S == $db and (.generation.N | test("^[1-9][0-9]{0,14}$"))
+        and (.revision.N | test("^(0|[1-9][0-9]{0,14})$")))
+      | [.generation.N,.revision.N] | @tsv' || die 'missing or mismatched fence; never reset'
+}
+
+# The distinct issuing keys remain in the private operator directory. Only public roots and leaf
+# certificates go over SSM. Regenerate leaves on their own machine, never ship a leaf key.
+recovery_pki() {
+  local name dir tmp
+  for name in edge backend ledger recovery; do
+    dir=$STATE/pki/$name
+    if [[ ! -d $dir ]]; then
+      mkdir -p "$STATE/pki"
+      tmp=$(mktemp -d "$STATE/pki/ca.XXXXXX")
+      openssl req -new -newkey rsa:3072 -nodes -x509 -sha256 -days 3650 \
+        -subj "/CN=$RUN_ID-$name" -keyout "$tmp/ca.key" -out "$tmp/ca.pem" \
+        -config "$REPO/deploy/recovery/ca.cnf" >/dev/null 2>&1
+      mv "$tmp" "$dir"
+    fi
+    openssl x509 -in "$dir/ca.pem" -checkend 2678400 -noout >/dev/null || die 'renew recovery CA'
+  done
+}
+
+recovery_leaf() {
+  local name=$1 INSTANCE=$2 dir=$3 csr usage cert
+  local ca=$STATE/pki own_root peer_root peer tls_mode peer_file
+  case $name in
+    backend) usage=serverAuth; peer=edge; peer_file=edge-ca.pem; tls_mode='-g 1000 -m 0750' ;;
+    edge) usage=clientAuth; peer=backend; peer_file=backend-ca.pem; tls_mode='-m 0700' ;;
+    ledger) usage=serverAuth; peer=recovery; peer_file=peer-ca.pem; tls_mode='-g 1000 -m 0750' ;;
+    recovery) usage=clientAuth; peer=ledger; peer_file=peer-ca.pem; tls_mode='-g 1000 -m 0750' ;;
+    *) die 'unknown TLS identity' ;;
+  esac
+  own_root=$(cat "$ca/$name/ca.pem")
+  peer_root=$(cat "$ca/$peer/ca.pem")
+  csr=$(remote 60 '' "$(vars dir name peer_file)
+    if [[ \$name == edge ]]; then bash /opt/demousd/deploy/volume live; fi
+    install -d $tls_mode \"\$dir\"
+    cd \"\$dir\"
+    printf '%s\\n' '$own_root' > own.next
+    printf '%s\\n' '$peer_root' > peer.next
+    install -m 0444 own.next \"\$name-ca.pem\"; install -m 0444 peer.next \"\$peer_file\"
+    bash /opt/demousd/deploy/recovery/leaf \"\$name\"")
+  [[ -n $csr ]] || return 0
+  printf '%s\n' "$csr" > "$TMPD/$name.csr"
+  {
+    echo 'basicConstraints=critical,CA:FALSE'
+    echo 'keyUsage=critical,digitalSignature'
+    echo "extendedKeyUsage=$usage"
+    if [[ $name == backend ]]; then echo 'subjectAltName=DNS:recovery.internal'; fi
+    if [[ $name == ledger ]]; then echo 'subjectAltName=DNS:ledger-recovery.internal'; fi
+  } > "$TMPD/leaf.ext"
+  openssl x509 -req -in "$TMPD/$name.csr" -sha256 -days 30 -extfile "$TMPD/leaf.ext" \
+    -CA "$ca/$name/ca.pem" -CAkey "$ca/$name/ca.key" -set_serial "0x$(openssl rand -hex 16)" \
+    -out "$TMPD/$name.crt" 2>/dev/null
+  cert=$(cat "$TMPD/$name.crt")
+  remote 60 '' "$(vars dir name)
+    cd \"\$dir\"
+    printf '%s\\n' '$cert' > leaf.next; chmod 0444 leaf.next; mv leaf.next \"\$name.crt\""
+}
+
+# Only public source goes to this INSTANCE; never run the ledger host's host/first-run steps here.
+recovery_build() {
+  local INSTANCE=$AUTHORITY_INSTANCE
+  git -C "$REPO" cat-file -e HEAD:server/recovery-runtime/main.ts ||
+    die 'no committed dedicated recovery runtime; refusing build'
+  step_source recovery
+  remote 2400 'authority image' "$(vars COMPOSE_URL COMPOSE_SHA256 BUILDX_URL BUILDX_SHA256)
+    $(vars RECOVERY_BUILD_ID)
+    $DOCKER_SCRIPT
+    cd /opt/demousd
+    tag=demousd-recovery:\$RECOVERY_BUILD_ID
+    docker image inspect \"\$tag\" >/dev/null 2>&1 ||
+      docker build -f Dockerfile.recovery -t \"\$tag\" . >/dev/null
+    docker image inspect \"\$tag\" | jq -e '.[0].Config | ((.Entrypoint // []) + (.Cmd // [])) |
+      last == \"authority.mjs\"' >/dev/null
+    docker image inspect caddy:2.10.2-alpine >/dev/null 2>&1 || docker pull -q caddy:2.10.2-alpine"
+}
+
+recovery_start() {
+  local INSTANCE=$AUTHORITY_INSTANCE env_text bundle_sha installed dir fence
+  dir=$(mktemp -d "$TMPD/authority.XXXXXX")
+  cp "$RDS_CA" "$dir/rds-ca.pem"
+  [[ $(sha "$dir/rds-ca.pem") == "$RECOVERY_RDS_CA_SHA256" ]] || die 'RDS CA changed'
+  env_text=$(jq -er '.env | to_entries[] | select(.value | type == "string") |
+    if (.key|test("^[A-Z][A-Z0-9_]*$")) and (.value|test("^[A-Za-z0-9/:@._+=-]+$"))
+    then "\(.key)=\(.value)" else error("unexpected authority environment") end' <<< "$COORD")
+  fence=$(recovery_fence)
+  {
+    printf '%s\n' "$env_text"
+    echo "RECOVERY_GENERATION=${fence%%$'\t'*}"
+    echo "RECOVERY_VETO_SECONDS=$STOCKHOLM_VETO_SECONDS"
+    echo "RECOVERY_PRIVATE_IP=$RECOVERY_PRIVATE_IP"
+    echo "RECOVERY_EXPECTED_SIGNER=$RECOVERY_EXPECTED_SIGNER"
+    jq -er 'select(.chainId == 42431 and .ready == true) |
+      [.sponsor,.token,.feeRoute.validatorToken] | select(all(.[];test("^0x[0-9a-fA-F]{40}$")))
+      | "RECOVERY_SPONSOR=\(.[0])\nRECOVERY_TOKEN=\(.[1])\nRECOVERY_FEE_TOKEN=\(.[2])"' \
+      "$STATE/public/moderato.json"
+    [[ ${RECOVERY_CAP_UNITS:-} =~ ^[1-9][0-9]{0,8}$ && $RECOVERY_CAP_UNITS -le 100000000 ]]
+    [[ ${RECOVERY_SESSION_SPKI:-} =~ ^[A-Za-z0-9+/]{59}=$ ]]
+    [[ ${RECOVERY_BRIDGE_IP:-} =~ ^[0-9.]{7,15}$ ]]
+    [[ ${RECOVERY_BRIDGE_PEER_SHA256:-} =~ ^[0-9a-f]{64}$ ]]
+    printf '%s\n' "RECOVERY_CAP_UNITS=$RECOVERY_CAP_UNITS" \
+      "RECOVERY_SESSION_SPKI=$RECOVERY_SESSION_SPKI" "RECOVERY_BRIDGE_IP=$RECOVERY_BRIDGE_IP" \
+      "RECOVERY_BRIDGE_PEER_SHA256=$RECOVERY_BRIDGE_PEER_SHA256"
+    echo "RECOVERY_RDS_CA_SHA256=$RECOVERY_RDS_CA_SHA256"
+    echo "RECOVERY_TEST_RECIPIENT=$(jq -r '.test_recipient // ""' <<< "$COORD")"
+    echo "RECOVERY_BUILD_ID=$RECOVERY_BUILD_ID"
+  } > "$dir/runtime.env"
+  bundle_sha="$(sha "$dir/runtime.env") $(sha "$dir/rds-ca.pem")"
+  installed=$(remote 60 '' 'cd /etc/demousd-recovery
+    for f in runtime.env rds-ca.pem; do
+      test -f "$f" || exit 0
+      sha256sum "$f" | cut -d" " -f1
+    done')
+  if [[ ${installed//$'\n'/ } != "$bundle_sha" ]]; then
+    ship authority "$dir"
+    remote 60 '' 'cd /etc/demousd-recovery
+      install -m 0600 "$W/authority/runtime.env" runtime.next && mv runtime.next runtime.env
+      install -m 0444 "$W/authority/rds-ca.pem" ca.next && mv ca.next rds-ca.pem'
+  fi
+  local disposition
+  disposition=$(remote 60 '' 'bash /opt/demousd/deploy/recovery/start inspect')
+  case $disposition in
+    current) ;;
+    change) INSTANCE=$EDGE_INSTANCE close_recovery_edge ;;
+    *) die 'cannot determine recovery rollout state' ;;
+  esac
+  remote 120 'authority start' 'bash /opt/demousd/deploy/recovery/start'
+}
+
+# A host script's vars lines are shell-local: a child process such as `bash wallet-start` inherits
+# none of them. Prefix one child command with exactly the named values. Nothing else from the
+# payload is exported and nothing ambient is added. Only public release pins pass this way.
+child_env() { # child_env NAME... -> 'NAME=value ...' for one command line
+  local name
+  (($# > 0)) || die 'child_env needs at least one name'
+  for name; do
+    [[ $name =~ ^RECOVERY_[A-Z0-9_]+$ && -n ${!name:-} ]] || die "no value for $name"
+    printf '%s=%q ' "$name" "${!name}"
+  done
+}
+
+# Install recovery.env on the wallet host and start its app; print the app session SPKI. An
+# already-created session key is reused (wallet-start), so a rerun resumes a partial start.
+# PRELUDE merges a host script's stderr into its stdout, so the setup's output is diagnostics
+# only: it goes to the operator's stderr. A separate read-only command then returns the SPKI that
+# the installed recovery.env pins, and nothing else.
+recovery_wallet_start() {
+  local INSTANCE=$EDGE_INSTANCE assignments spki
+  [[ $INSTANCE =~ ^i-[a-f0-9]{17}$ ]] || die 'unknown wallet host'
+  assignments=$(child_env RECOVERY_GENERATION RECOVERY_EXPECTED_SIGNER RECOVERY_CAP_UNITS \
+    RECOVERY_BRIDGE_IP) || die 'missing wallet recovery release settings'
+  remote 600 'wallet recovery start' \
+    "$assignments bash /opt/demousd/deploy/recovery/wallet-start" >&2 ||
+    die 'wallet recovery start failed on the host'
+  spki=$(remote 60 '' 'bash /opt/demousd/deploy/recovery/wallet-start public-key') || {
+    printf '%s\n' "$spki" >&2
+    die 'could not read the wallet session public key'
+  }
+  [[ $spki =~ ^[A-Za-z0-9+/]{59}=$ ]] || die 'invalid app session public key'
+  printf '%s\n' "$spki"
+}
+
+# If upgrading an existing route, also close it on a failed readiness or configuration check.
+close_recovery_edge() {
+  remote 120 'withdraw recovery route' 'dir=/srv/demousd/tls/wallet-recovery
+    if [[ -e $dir/routes/api.caddy ]]; then
+      # Caddy holds the upstream in memory. Stop before unlinking so interruption cannot leave
+      # a running route after its file disappears. The normal start step restores the wallet.
+      proxy=$(docker ps -q --filter name=^/demousd-proxy-1$)
+      if [[ -n $proxy ]]; then docker stop -t 5 "$proxy" >/dev/null; fi
+      rm -f "$dir/routes/api.caddy"
+      cd /opt/demousd
+      bash deploy/compose up -d --no-deps --no-build --pull never --force-recreate proxy ||
+        docker restart demousd-proxy-1 >/dev/null
+    fi'
+}
+
+step_recovery() (
+  set -euo pipefail
+  [[ $STOCKHOLM_VETO_SECONDS =~ ^[1-9][0-9]{0,4}$ &&
+    $STOCKHOLM_VETO_SECONDS -ge 20 && $STOCKHOLM_VETO_SECONDS -le 86400 ]] ||
+    die 'invalid Stockholm recovery veto duration'
+  # INSTANCE here belongs to the wallet. Target changes inside helpers are function-local.
+  trap 'rc=$?; if ((rc)); then withdraw_current_route; fi; exit "$rc"' EXIT
+  recovery_coordinates
+  recovery_ca
+  recovery_challenge
+  recovery_delivery
+  if git -C "$REPO" cat-file -e HEAD:Dockerfile.recovery.dockerignore 2>/dev/null; then
+    AUTHORITY_BUILD_INPUTS+=' Dockerfile.recovery.dockerignore'
+  else
+    AUTHORITY_BUILD_INPUTS+=' .dockerignore'
+  fi
+  # shellcheck disable=SC2086 # fixed path list shared by shipping and image tagging
+  RECOVERY_BUILD_ID=$(tree_hash $AUTHORITY_BUILD_INPUTS)
+  recovery_build
+  [[ $RECOVERY_BUILD_ID =~ ^[a-f0-9]{16}$ ]]
+  recovery_pki
+  recovery_leaf backend "$AUTHORITY_INSTANCE" /etc/demousd-recovery/backend-tls
+  recovery_leaf edge "$EDGE_INSTANCE" /srv/demousd/tls/wallet-recovery
+  recovery_leaf ledger "$EDGE_INSTANCE" /etc/demousd/recovery-bridge
+  recovery_leaf recovery "$AUTHORITY_INSTANCE" /etc/demousd-recovery/bridge-identity
+  # Pin the actual app leaf only after verifying its operator CA, EKU and exact service name.
+  INSTANCE=$EDGE_INSTANCE remote 60 '' 'cat /etc/demousd/recovery-bridge/ledger.crt' \
+    > "$TMPD/ledger.crt"
+  openssl verify -purpose sslserver -verify_hostname ledger-recovery.internal \
+    -CAfile "$STATE/pki/ledger/ca.pem" "$TMPD/ledger.crt" >/dev/null
+  openssl x509 -in "$TMPD/ledger.crt" -outform DER -out "$TMPD/ledger.der"
+  RECOVERY_BRIDGE_PEER_SHA256=$(sha "$TMPD/ledger.der")
+  INSTANCE=$AUTHORITY_INSTANCE remote 60 '' \
+    'cat /etc/demousd-recovery/bridge-identity/recovery.crt' > "$TMPD/recovery.crt"
+  openssl verify -purpose sslclient -CAfile "$STATE/pki/recovery/ca.pem" "$TMPD/recovery.crt" \
+    >/dev/null
+  openssl x509 -in "$TMPD/recovery.crt" -outform DER -out "$TMPD/recovery.der"
+  local peer_pin
+  peer_pin=$(sha "$TMPD/recovery.der")
+  [[ $peer_pin =~ ^[0-9a-f]{64}$ ]] || die 'invalid recovery client certificate fingerprint'
+  INSTANCE=$EDGE_INSTANCE remote 60 '' "cd /etc/demousd/recovery-bridge
+    printf '%s\\n' '$peer_pin' > peer.next; chmod 0444 peer.next; mv peer.next peer.sha256"
+  # A release pin comes from typed Terraform inputs and the actual attached bridge ENI. Never
+  # take these coordinates from ambient environment variables or an HTTP client.
+  jq -e --argjson input "$RECOVERY_INPUT" \
+    '.release != null and .release.cap_units == $input.release.cap_units' \
+    <<< "$COORD" >/dev/null || die 'missing or stale wallet_recovery.release inputs'
+  RECOVERY_CAP_UNITS=$(jq -er '.release.cap_units | tostring' <<< "$COORD")
+  RECOVERY_BRIDGE_IP=$(jq -er '.bridge_ip' <<< "$COORD")
+  [[ $RECOVERY_CAP_UNITS =~ ^[1-9][0-9]{0,8}$ && $RECOVERY_CAP_UNITS -le 100000000 &&
+    $RECOVERY_BRIDGE_IP =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]] ||
+    die 'invalid recovery release coordinates'
+  local fence volume
+  fence=$(recovery_fence)
+  RECOVERY_GENERATION=${fence%%$'\t'*}
+  release_values
+  MIGRATIONS=$(tree_hash deploy/recovery/ledger.sql)
+  volume=$(jq -er '.ledger_volume_ids | select(length==1) | .[0]' "$STATE/inventory.json")
+  [[ $volume =~ ^vol-[a-f0-9]+$ ]] || die 'unknown ledger volume'
+  ledger_snapshot "$volume"
+  RECOVERY_SESSION_SPKI=$(recovery_wallet_start)
+  [[ $RECOVERY_SESSION_SPKI =~ ^[A-Za-z0-9+/]{59}=$ ]] || die 'invalid app session public key'
+  recovery_start
+  remote 180 'private readiness and edge route' "$(vars RECOVERY_PRIVATE_IP)
+    bash /opt/demousd/deploy/recovery/open-edge \"\$RECOVERY_PRIVATE_IP\"" || {
+    recovery_status
+    die 'private recovery readiness failed; route withheld'
+  }
+)
+
+# After a failed readiness check, name where the authority host stopped: container states, the
+# authority's startup stage, its socket and, for a stopped proxy, a start/exec/config check
+# (deploy/recovery/start status). Pass only lines of that fixed vocabulary, at most 8. A failure
+# here never replaces the readiness failure.
+recovery_status() {
+  local INSTANCE=$AUTHORITY_INSTANCE line out
+  out=$(remote 300 'authority status' 'bash /opt/demousd/deploy/recovery/start status' 2>&1) ||
+    note 'could not read the authority host status'
+  while IFS= read -r line; do
+    if [[ $line =~ ^(authority|private-proxy|socket)\ [a-z0-9=\ -]{1,120}$ ]]; then
+      note "authority host: $line"
+    fi
+  done < <(head -n 8 <<< "$out")
+}
+
+# recovery_migration, shared with the journal integration test (deploy/recovery/tests/journal).
+# shellcheck source=deploy/recovery/migration
+source "$REPO/deploy/recovery/migration"
+
+# recovery_resume_bootstrap, called by step_infra for a partial initial bootstrap.
+# shellcheck source=deploy/recovery/resume
+source "$REPO/deploy/recovery/resume"
+
+# An operator-only, short-lived SSM tunnel. psql checks the real RDS DNS name even on loopback.
+step_recovery_db() (
+  set -euo pipefail
+  recovery_ca
+  command -v session-manager-plugin >/dev/null || die 'install the AWS Session Manager plugin'
+  command -v psql >/dev/null || die 'install PostgreSQL client tools'
+  local host secret db_id fence rev generation arn session log=$TMPD/session.log port=25432 i pid
+  host=$(jq -er '.env.PGHOST' <<< "$COORD")
+  arn=$(jq -er '.master_secret_arn' <<< "$COORD")
+  [[ $arn == arn:aws:secretsmanager:eu-north-1:"$ACCOUNT_ID":secret:rds\!db-* ]]
+  db_id=$(jq -er '.env.RECOVERY_DB_RESOURCE_ID' <<< "$COORD")
+  fence=$(recovery_fence)
+  IFS=$'\t' read -r generation rev <<< "$fence"
+  aws ssm start-session --target "$AUTHORITY_INSTANCE" \
+    --document-name AWS-StartPortForwardingSessionToRemoteHost \
+    --parameters "host=$host,portNumber=5432,localPortNumber=$port" >"$log" 2>&1 &
+  pid=$!
+  trap 'kill "$pid" 2>/dev/null || true
+    if [[ -n ${session:-} ]]; then aws ssm terminate-session --session-id "$session" >/dev/null; fi
+    wait "$pid" 2>/dev/null || true' EXIT
+  for i in $(seq 1 60); do
+    session=$(sed -nE 's/.*Starting session with SessionId: ([a-zA-Z0-9_@.+=,-]+).*/\1/p' "$log")
+    kill -0 "$pid" 2>/dev/null || die 'DB tunnel failed'
+    if [[ -n $session ]] && grep -q "Port $port opened" "$log"; then break; fi
+    [[ $i != 60 ]] || die 'DB tunnel not ready'
+    sleep 1
+  done
+  set +x
+  ulimit -c 0
+  [[ $(aws configure get cli_history || :) != enabled ]] || die 'disable AWS CLI history first'
+  secret=$(aws secretsmanager get-secret-value --secret-id "$arn" --output json 2>/dev/null |
+    jq -er '.SecretString | fromjson | select(.username == "recovery_admin")
+      | .password | strings | select(length > 0)' 2>/dev/null) || die 'RDS master unavailable'
+  # No secret in argv, file, command payload or diagnostic output. No ambient libpq service.
+  local possession=$TMPD/possession.sql veto_only=$TMPD/veto-only.sql
+  recovery_migration 'reviewed possession' "$possession" || die 'recovery migration refused'
+  recovery_migration 'veto-only notice' "$veto_only" || die 'recovery migration refused'
+  (unset PGSERVICE PGSERVICEFILE PGOPTIONS PGTARGETSESSIONATTRS
+    export PGHOST="$host" PGHOSTADDR=127.0.0.1 PGPORT="$port" PGCONNECT_TIMEOUT=5
+    export PGSSLMODE=verify-full PGSSLROOTCERT="$RDS_CA" PGDATABASE=demousd_recovery
+    export PGUSER=recovery_admin PGPASSWORD="$secret" PGGSSENCMODE=disable
+    psql -X -w -1 -v ON_ERROR_STOP=1 -v db_id="$db_id" -v revision="$rev" -v gen="$generation" \
+      -v possession_sql="$possession" -v veto_only_sql="$veto_only" \
+      -f "$REPO/deploy/recovery/init.sql" >/dev/null 2>"$TMPD/init.err"
+  ) || {
+    # Name why psql refused: its error lines only (the password stays in the environment).
+    grep -E '(ERROR|FATAL|error):' "$TMPD/init.err" | cut -c1-240 | head -n 4 >&2 || true
+    die 'operator recovery initialization refused; do not reset the fence'
+  }
+)
+
+# ./deploy.sh inbox, after ./deploy.sh infra with wallet_recovery.demo_inbox: the demo operator's
+# sandbox mailbox. Publish only the printed subdomain records at the DNS host; the apex MX is never
+# read or changed. Rerun until it prints mail: it checks public DNS (the Stockholm MX and the one
+# domain identity's DKIM), Stockholm receipt and its active rule set, asks Stockholm SES once to
+# verify the demo mailbox (open the link in the printed message), reports
+# whether the strict SES preflight of ./deploy.sh now passes and prints the newest five messages.
+# Mail stays in the private bucket that only key_admin_arn can read; nothing is written to disk.
+define INBOX_RENDER << 'PY'
+import email, email.policy, sys
+
+def clean(text):
+    return ''.join(c for c in str(text) if c in '\n\t' or c.isprintable())
+
+message = email.message_from_bytes(sys.stdin.buffer.read(), policy=email.policy.default)
+for name in ('Date', 'From', 'To', 'Subject'):
+    print(f'{name}: {clean(message.get(name, ""))}')
+body = message.get_body(preferencelist=('plain',))
+print()
+print(clean(body.get_content()).strip() if body else '(no plain-text part)')
+print('-' * 72)
+PY
+
+# The demo mailbox's Terraform coordinates, only for this run, this domain and the configured
+# mailbox: test_recipient, or the sender when recipients are open.
+demo_inbox() {
+  local coord
+  [[ $(jq -r '.demo_inbox // false' <<< "$RECOVERY_INPUT") == true ]] ||
+    die 'set wallet_recovery.demo_inbox, then run ./deploy.sh infra'
+  coord=$(recovery_output wallet_recovery) || die 'no recovery output; run ./deploy.sh infra'
+  jq -ce --arg domain "$DOMAIN" --arg run "$RUN_ID" --argjson input "$RECOVERY_INPUT" '
+    .demo_inbox | objects | select(.region == "eu-north-1" and .prefix == "inbox/"
+      and .mailbox == ($input.test_recipient // $input.sender) and .domain == (.mailbox | split("@")[1])
+      and (.domain | test("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.") and endswith("." + $domain))
+      and (.domain | split(".") | length) == ($domain | split(".") | length) + 1
+      and .bucket == $run + "-demo-inbox" and .rule_set == $run + "-demo-inbox"
+      and .mx == "10 inbound-smtp.eu-north-1.amazonaws.com"
+      and has("sending_dkim_tokens") == false
+      and (.dkim_tokens | length == 3 and all(.[]; test("^[a-z0-9]{32}$"))
+        and (unique | length) == 3))' <<< "$coord" ||
+    die 'missing or unexpected demo inbox outputs; run ./deploy.sh infra'
+}
+
+step_inbox() (
+  set -euo pipefail
+  local inbox domain mailbox sender bucket mx token name status keys key ready records=() gate
+  local stockholm=(aws --region eu-north-1) python=$REPO/.venv/bin/python
+  inbox=$(demo_inbox)
+  domain=$(jq -er '.domain' <<< "$inbox")
+  mailbox=$(jq -er '.mailbox' <<< "$inbox")
+  sender=$(jq -er '.sender' <<< "$RECOVERY_INPUT")
+  bucket=$(jq -er '.bucket' <<< "$inbox")
+  mx=$(jq -er '.mx' <<< "$inbox")
+
+  # Public DNS as a sending mail server resolves it. The one Stockholm domain identity verifies
+  # receipt and, for a bootstrapped sender, signs: its three Easy DKIM CNAMEs live here.
+  [[ $(dig +short MX "$domain" @1.1.1.1) == "$mx." ]] || records+=("$domain. MX $mx.")
+  for token in $(jq -r '.dkim_tokens[]' <<< "$inbox"); do
+    name=$token._domainkey.$domain
+    [[ $(dig +short CNAME "$name" @1.1.1.1) == "$token.dkim.amazonses.com." ]] ||
+      records+=("$name. CNAME $token.dkim.amazonses.com.")
+  done
+  if ((${#records[@]} > 0)); then
+    say "publish exactly these records at the $DOMAIN DNS host; leave $DOMAIN itself unchanged"
+    printf '    %s\n' "${records[@]}" >&2
+    die 'the demo inbox DNS is incomplete; rerun ./deploy.sh inbox once it resolves'
+  fi
+  "${stockholm[@]}" sesv2 get-email-identity --email-identity "$domain" --output json |
+    jq -e '.VerificationStatus == "SUCCESS"' >/dev/null ||
+    die "SES in eu-north-1 has not verified $domain yet; rerun ./deploy.sh inbox shortly"
+  "${stockholm[@]}" ses describe-active-receipt-rule-set --output json | jq -e \
+    --arg set "$RUN_ID-demo-inbox" --arg mailbox "$mailbox" --arg bucket "$bucket" '
+    .Metadata.Name == $set and (.Rules | length == 1) and .Rules[0].Enabled == true
+    and .Rules[0].Recipients == [$mailbox] and (.Rules[0].Actions | length == 1)
+    and .Rules[0].Actions[0].S3Action.BucketName == $bucket' >/dev/null ||
+    die 'the demo mailbox rule set is not the active one in eu-north-1; run ./deploy.sh infra'
+
+  # The sandbox recipient identity lives where the authority sends from. Request it only once.
+  status=$(aws sesv2 get-email-identity --email-identity "$mailbox" --output json 2>/dev/null |
+    jq -r '.VerificationStatus') || status=NONE
+  case $status in
+    SUCCESS) note "$mailbox is a verified recipient in $AWS_REGION" ;;
+    PENDING) note "open the Amazon SES verification link below to verify $mailbox" ;;
+    *)
+      aws ses verify-email-identity --email-address "$mailbox" >/dev/null
+      note "SES is sending a verification message to $mailbox; rerun ./deploy.sh inbox to read it"
+      ;;
+  esac
+
+  # The very gate ./deploy.sh applies before anything can start the authority: never relaxed here.
+  # Its verdict is its last line, after any AWS CLI error for an identity that does not exist yet.
+  # With open recipients that is the sender alone, which also requires SES production access.
+  gate=("$sender")
+  if jq -e '.test_recipient != null' <<< "$RECOVERY_INPUT" >/dev/null; then gate+=("$mailbox"); fi
+  if ready=$(bash "$REPO/deploy/recovery/check-ses" "${gate[@]}" 2>&1); then
+    note "Stockholm SES passes the strict recovery preflight; run ./deploy.sh"
+  else
+    note "not ready for ./deploy.sh yet: ${ready##*$'\n'}"
+  fi
+
+  [[ -x $python ]] || (cd "$REPO" && uv sync --frozen) >&2
+  keys=$("${stockholm[@]}" s3api list-objects-v2 --bucket "$bucket" --prefix inbox/ \
+    --max-keys 1000 --no-paginate --output json | jq -r '[.Contents // [] | .[]
+      | select((.Key | test("^inbox/[A-Za-z0-9]{1,128}$")) and .Size <= 1048576)]
+      | sort_by(.LastModified) | reverse | .[:5][] | .Key') || die 'cannot list the demo mailbox'
+  [[ -n $keys ]] || { note "no mail for $mailbox yet"; exit 0; }
+  say "newest mail for $mailbox"
+  while IFS= read -r key; do
+    "${stockholm[@]}" s3 cp --only-show-errors "s3://$bucket/$key" - < /dev/null |
+      "$python" -I -B -c "$INBOX_RENDER" ||
+      die 'cannot read the demo mailbox; only wallet_recovery.key_admin_arn may'
+  done <<< "$keys"
+)
+
+# ./deploy.sh recovery-input DIR: write the private input that the hosted recovery runner
+# (tools/hosted-journey/recovery/run.ts; DIR is its JOURNEY_RUN_DIR) needs at its checkpoint's
+# stage, from the independent sources that runner's header names, never from a service reply:
+#   verify  verify.reference: the wallet ledger's one live recovery_bridge.inbox witness, staged
+#           and not yet accepted, for the campaign's wallet, the wallet host's generation and the
+#           campaign mailbox (deploy/recovery/witness.sql, over SSM as wallet-start reaches the
+#           ledger). After a continued enrollment only one expiring 16 to 24 minutes after it
+#           counts. Then verify.mail for that witness's request.
+#   veto    veto.mail for the request to veto; notice: notice.mail for the replacement request.
+#           Both request IDs are the ones the wallet's transaction reviews showed.
+# A mail input comes only from a delivered message in the demo inbox, the bucket ./deploy.sh inbox
+# reads. Of the messages stored since 15 minutes before the checkpoint was last saved, exactly
+# one names the request; it comes from the configured sender to the campaign mailbox alone, and
+# holds one link: the wallet landing link of the expected action for that request. The mailbox is
+# read every 3 s for up to RECOVERY_INPUT_WAIT_SECONDS (default 120, at most 900). Each file is
+# created 0600 with O_EXCL, never replaced: one already there is left for the runner to check. A
+# link, token or code is never printed. Exit 0: written or present. 75: the message has not
+# arrived yet; rerun. 1: refused. tools/hosted-journey/recovery/campaign.ts runs this for you.
+define RECOVERY_INPUT_PY << 'PY'
+import base64, binascii, email, email.policy, email.utils, os, re, stat, sys
+
+UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+
+def refuse(reason):
+    print(f'recovery-input: {reason}', file=sys.stderr)
+    sys.exit(1)
+
+def clean(text):
+    return ''.join(c for c in str(text) if c.isprintable())[:64]
+
+def create(directory, name, text):
+    found = os.lstat(directory)
+    if (not stat.S_ISDIR(found.st_mode) or found.st_uid != os.getuid()
+            or stat.S_IMODE(found.st_mode) != 0o700):
+        refuse('the campaign directory must be owner-only (0700)')
+    data = text.encode()
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    fd = os.open(os.path.join(directory, name), flags, 0o600)
+    try:
+        if os.write(fd, data) != len(data):
+            refuse(f'short write of {name}')
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+def reference(directory, wallet, request):
+    if not re.fullmatch(r'0x[0-9a-f]{40}', wallet) or not UUID.fullmatch(request):
+        refuse('unexpected witness')
+    create(directory, 'verify.reference', f'{wallet}\n{request}')
+    print(f'Wrote verify.reference: the staged inbox witness of request {request}.')
+
+def mail(kind, request, mailbox, sender, origin, directory):
+    action = 'verify-inbox' if kind == 'verify' else 'veto'
+    if kind not in ('verify', 'veto', 'notice') or not UUID.fullmatch(request):
+        refuse('unexpected request')
+    named = []
+    for line in sys.stdin:
+        try:
+            raw = base64.b64decode(line.strip(), validate=True)
+        except binascii.Error:
+            refuse('unreadable message')
+        message = email.message_from_bytes(raw, policy=email.policy.default)
+        body = '\n'.join(part.get_content() for part in message.walk()
+                         if part.get_content_maintype() == 'text')
+        if re.search(rf'^Request: {request}\s*$', body, re.M):
+            named.append((message, body))
+    if not named:
+        sys.exit(75)
+    if len(named) != 1:
+        refuse(f'{len(named)} delivered messages name request {request}')
+    message, body = named[0]
+
+    def addresses(header):
+        return [a.lower() for _, a in email.utils.getaddresses(message.get_all(header, []))]
+
+    if addresses('To') != [mailbox.lower()] or addresses('Cc') or addresses('Bcc'):
+        refuse('the message is not addressed to the campaign mailbox alone')
+    if addresses('From') != [sender.lower()]:
+        refuse('the message is not from the configured recovery sender')
+    links = re.findall(r'[A-Za-z][A-Za-z0-9+.-]*://[^\s<>"\']+', body)
+    landing = rf'{re.escape(origin)}/recovery/mail#{action}:{request}:0x[0-9a-f]{{64}}'
+    if len(links) != 1 or not re.fullmatch(landing, links[0]):
+        refuse(f'the message must hold exactly one {action} link, for request {request}')
+    create(directory, f'{kind}.mail', f'{request}\n{links[0]}')
+    print(f'Wrote {kind}.mail: the {action} link for request {request}, '
+          f'sent {clean(message.get("Date", "at an unknown time"))}.')
+
+# An exception's text can quote the message it failed on: name only its type.
+try:
+    mode, *rest = sys.argv[1:]
+    if mode == 'reference' and len(rest) == 3:
+        reference(*rest)
+    elif mode == 'mail' and len(rest) == 6:
+        mail(*rest)
+    else:
+        refuse('usage')
+except Exception as error:
+    refuse(f'unexpected {type(error).__name__}')
+PY
+
+step_recovery_input() (
+  set -euo pipefail
+  local dir=${1:-} wait=${RECOVERY_INPUT_WAIT_SECONDS:-120} state fields stage busy wallet
+  local replacement veto continued kind request inbox mailbox sender bucket sql out rows witness
+  local expiry since deadline list keys key seen='' batch='' rc
+  local stockholm=(aws --region eu-north-1) python=$REPO/.venv/bin/python
+  [[ $dir == /* && -d $dir && ! -L $dir ]] ||
+    die "usage: ./deploy.sh recovery-input DIR (the campaign's absolute private directory)"
+  [[ $wait =~ ^[0-9]{1,3}$ ]] && ((wait <= 900)) ||
+    die 'RECOVERY_INPUT_WAIT_SECONDS is a whole number of seconds up to 900'
+  state=$dir/state.json
+  [[ -f $state && ! -L $state ]] || die "no campaign checkpoint in $dir"
+  fields=$(jq -er '[.stage, .busy, .wallet.sender, .replacement.id // "", .vetoId // "",
+    .continued.at // ""] | map(tostring) | join("|")' "$state") ||
+    die 'unreadable campaign checkpoint'
+  IFS='|' read -r stage busy wallet replacement veto continued <<< "$fields"
+  [[ $busy == false ]] || die "the checkpoint is fenced in $stage: reconcile that write by hand"
+  [[ $wallet =~ ^0x[0-9a-fA-F]{40}$ ]] || die 'the checkpoint names no wallet'
+  wallet=$(tr 'A-F' 'a-f' <<< "$wallet")
+  case $stage in
+    verify) kind=verify ;;
+    veto)
+      kind=veto request=$veto
+      [[ -n $veto && $veto == "$replacement" ]] || die 'the checkpoint names no request to veto'
+      ;;
+    notice)
+      kind=notice request=$replacement
+      [[ -n $replacement && $replacement != "$veto" ]] ||
+        die 'the checkpoint names no replacement request'
+      ;;
+    *) die "stage $stage reads no delivered input" ;;
+  esac
+  [[ -f $dir/mailbox && ! -L $dir/mailbox ]] || die 'no campaign mailbox file'
+  mailbox=$(tr -d '[:space:]' < "$dir/mailbox")
+  inbox=$(demo_inbox)
+  [[ $mailbox == "$(jq -er '.mailbox' <<< "$inbox")" ]] ||
+    die 'the campaign mailbox is not the demo inbox; read its mail by hand'
+  sender=$(jq -er '.sender' <<< "$RECOVERY_INPUT")
+  bucket=$(jq -er '.bucket' <<< "$inbox")
+  [[ -x $python ]] || (cd "$REPO" && uv sync --frozen) >&2
+
+  if [[ $kind == verify && ! -e $dir/verify.reference ]] ||
+    [[ $kind == verify && ! -e $dir/verify.mail ]]; then
+    inventory
+    sql=$(cat "$REPO/deploy/recovery/witness.sql")
+    out=$(remote 60 '' "$(vars wallet mailbox)
+generation=\$(sed -n 's/^RECOVERY_GENERATION=//p' /etc/demousd/recovery.env)
+[[ \$generation =~ ^[1-9][0-9]{0,18}\$ ]] || { echo 'No recovery generation here.'; exit 1; }
+docker exec --user postgres -i demousd-db-1 psql -X -w -At -v ON_ERROR_STOP=1 -d demousd \\
+  -v wallet=\"\$wallet\" -v generation=\"\$generation\" -v inbox=\"\$mailbox\" <<'WITNESS'
+$sql
+WITNESS") || die 'cannot read the staged inbox witness on the wallet host'
+    rows=$(grep -E '^witness[|]' <<< "$out" || true)
+    [[ -n $rows ]] ||
+      die 'no live, unaccepted inbox witness for this wallet and mailbox: the setup expired'
+    [[ $(wc -l <<< "$rows") -eq 1 ]] || die 'more than one live inbox witness; read them by hand'
+    IFS='|' read -r _ witness request expiry <<< "$rows"
+    [[ $witness == "$wallet" && $request =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ &&
+      $expiry =~ ^[0-9]{13}$ ]] || die 'unexpected inbox witness'
+    if [[ -n $continued ]]; then
+      [[ $continued =~ ^[0-9]{13}$ ]] && ((expiry >= continued + 960000)) &&
+        ((expiry <= continued + 1440000)) ||
+        die 'the witness does not expire 16 to 24 minutes after the continued enrollment'
+    fi
+    if [[ -e $dir/verify.reference ]]; then
+      [[ $(tr 'A-F' 'a-f' < "$dir/verify.reference") == "$wallet"$'\n'"$request" ]] ||
+        die 'verify.reference names another witness; check it by hand'
+    else
+      "$python" -I -B -c "$RECOVERY_INPUT_PY" reference "$dir" "$wallet" "$request"
+    fi
+  fi
+
+  if [[ -e $dir/$kind.mail ]]; then
+    note "$kind.mail is already there; run.ts checks it"
+    exit 0
+  fi
+
+  # The stored messages from 15 minutes before the checkpoint's last save on. The service sends
+  # this stage's message during the previous stage, before that stage's last save.
+  since=$(($(date -r "$state" +%s) - 900))
+  deadline=$((SECONDS + wait))
+  while :; do
+    list=$("${stockholm[@]}" s3api list-objects-v2 --bucket "$bucket" --prefix inbox/ \
+      --max-keys 1000 --no-paginate --output json) || die 'cannot list the demo mailbox'
+    keys=$(jq -er --argjson since "$since" 'select(.IsTruncated != true) | [.Contents // [] | .[]
+      | select((.Key | test("^inbox/[A-Za-z0-9]{1,128}$")) and .Size <= 1048576
+        and (.LastModified | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601)
+          >= $since)]
+      | if length > 20 then error("too many") else sort_by(.LastModified) | map(.Key) end
+      | join("\n")' <<< "$list") ||
+      die 'the demo mailbox lists over 1000 messages, or over 20 recent ones; read it by hand'
+    while IFS= read -r key; do
+      [[ -n $key ]] && ! grep -Fxq -- "$key" <<< "$seen" || continue
+      seen+=$key$'\n'
+      batch+=$("${stockholm[@]}" s3 cp --only-show-errors "s3://$bucket/$key" - < /dev/null |
+        base64 | tr -d '\n')$'\n' ||
+        die 'cannot read the demo mailbox; only wallet_recovery.key_admin_arn may'
+    done <<< "$keys"
+    rc=0
+    printf '%s' "$batch" | "$python" -I -B -c "$RECOVERY_INPUT_PY" mail "$kind" \
+      "${request:?}" "$mailbox" "$sender" "https://$DOMAIN" "$dir" || rc=$?
+    case $rc in
+      0) exit 0 ;;
+      75) ;;
+      *) exit 1 ;;
+    esac
+    if ((SECONDS >= deadline)); then
+      note "no delivered message for request $request yet; rerun ./deploy.sh recovery-input"
+      exit 75
+    fi
+    sleep 3
+  done
+)

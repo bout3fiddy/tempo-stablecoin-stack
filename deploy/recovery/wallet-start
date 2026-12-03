@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Wallet EC2, invoked only by deploy.sh. The session key never leaves this host.
+#   bash wallet-start             install recovery.env and start the app; output is diagnostics only
+#   bash wallet-start public-key  read-only: print exactly the SPKI that recovery.env pins
+# deploy.sh merges a host script's stderr into its stdout, so the setup's PostgreSQL notices and
+# Compose progress cannot share a channel with data. The operator reads the key separately.
+set -euo pipefail
+umask 077
+[[ $# == 0 || ($# == 1 && $1 == public-key) ]] || exit 2
+root=/etc/demousd
+
+session_spki() {
+  local spki
+  spki=$(openssl pkey -in "$root/recovery-session.key" -pubout -outform DER | openssl base64 -A)
+  [[ $spki =~ ^[A-Za-z0-9+/]{59}=$ ]] || { echo 'Unexpected session key type' >&2; return 1; }
+  printf '%s\n' "$spki"
+}
+
+if [[ $# == 1 ]]; then
+  [[ -s $root/recovery-session.key && -s $root/recovery.env ]] ||
+    { echo 'No started wallet recovery session' >&2; exit 1; }
+  spki=$(session_spki)
+  pinned=$(sed -n 's/^RECOVERY_SESSION_SPKI=//p' "$root/recovery.env")
+  [[ $pinned == "$spki" ]] || { echo 'recovery.env does not pin the session key' >&2; exit 1; }
+  printf '%s\n' "$spki"
+  exit 0
+fi
+
+cd /opt/demousd
+bash deploy/volume live
+cd "$root"
+if [[ ! -s recovery-session.key ]]; then
+  [[ ! -e recovery.env ]] || { echo 'Missing established session key' >&2; exit 1; }
+  openssl genpkey -algorithm ED25519 -out recovery-session.next
+  chgrp 1000 recovery-session.next; chmod 0440 recovery-session.next
+  mv recovery-session.next recovery-session.key
+fi
+spki=$(session_spki)
+cd /opt/demousd
+psql=(docker exec --user postgres -i demousd-db-1 psql -X -w -v ON_ERROR_STOP=1 -d demousd)
+"${psql[@]}" < deploy/recovery/ledger.sql >/dev/null
+# Retire only the obsolete compose service on upgrades; preserve all ledger tables and receipts.
+legacy=$(docker ps -aq --filter label=com.docker.compose.project=demousd \
+  --filter label=com.docker.compose.service=recovery-indexer)
+if [[ -n $legacy ]]; then docker rm -f "$legacy" >/dev/null; fi
+"${psql[@]}" >/dev/null <<'SQL'
+DO $$ BEGIN
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname='recovery_indexer') THEN
+    ALTER ROLE recovery_indexer NOLOGIN PASSWORD NULL;
+  END IF;
+END $$;
+SQL
+candidate=$root/recovery.candidate.env
+{
+  printf '%s\n' "RECOVERY_SESSION_SPKI=$spki" "RECOVERY_GENERATION=${RECOVERY_GENERATION:?}" \
+    "RECOVERY_EXPECTED_SIGNER=${RECOVERY_EXPECTED_SIGNER:?}" \
+    "RECOVERY_BRIDGE_IP=${RECOVERY_BRIDGE_IP:?}" \
+    "RECOVERY_CAP_UNITS=${RECOVERY_CAP_UNITS:?}"
+  jq -er 'select(.ready and .chainId==42431) | [.sponsor,.token] |
+    select(all(.[];test("^0x[0-9a-fA-F]{40}$"))) |
+    "RECOVERY_SPONSOR=\(.[0])\nRECOVERY_TOKEN=\(.[1])"' "$root/public/moderato.json"
+  cd "$root/recovery-bridge"
+  sha=$(sha256sum ledger.crt peer-ca.pem peer.sha256 | sha256sum | cut -d' ' -f1)
+  echo "RECOVERY_TLS_SHA=$sha"
+} > "$candidate"
+cd /opt/demousd
+mv "$candidate" "$root/recovery.env"
+# The bridge ENI's reply route for the DNATed listener, before the listener is published.
+bash deploy/recovery/bridge-return
+bash deploy/recovery/wallet-compose up --wait --wait-timeout 420 -d --no-deps --no-build \
+  --pull never app

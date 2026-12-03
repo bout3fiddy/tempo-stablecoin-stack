@@ -1,0 +1,796 @@
+@layer layout {
+  /* The landing art (ui/LandingArt.tsx): a hand-drawn coyote panorama, ink on the surface it sits
+     on. Bare class names, because selectors with an ancestor do not reach into <use> clones.
+     Motion: one 6 s cycle that every loop divides. Hand-drawn frames swap with step timing and
+     the lines boil (three noise seeds, swapped). The base styles are a complete still frame, which
+     is what reduced motion (base.css) and paused animations (the pixel tests) show. */
+  .landing-art {
+    --la-ink: var(--color-ink);
+    --la-paper: var(--color-surface-sunken);
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  /* Reserve the SVG's viewBox while its decorative chunk is in flight. */
+  .landing-art:empty {
+    aspect-ratio: 1000 / 372;
+  }
+
+  .landing-art svg {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  /* Pen work. */
+  .la-line {
+    fill: none;
+    stroke: var(--la-ink);
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .la-shape {
+    fill: var(--la-paper);
+    stroke: var(--la-ink);
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .la-solid {
+    fill: var(--la-ink);
+    stroke: var(--la-ink);
+    stroke-width: 1;
+    stroke-linejoin: round;
+  }
+
+  .la-thin {
+    stroke-width: 1.15;
+  }
+
+  .la-hair {
+    stroke-width: 0.75;
+  }
+
+  .la-heavy {
+    stroke-width: 2.4;
+  }
+
+  .la-knock {
+    stroke: var(--la-paper);
+  }
+
+  .la-dots {
+    fill: none;
+    stroke: var(--la-ink);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-dasharray: 0.1 6;
+  }
+
+  .la-dash {
+    fill: none;
+    stroke: var(--la-ink);
+    stroke-width: 1;
+    stroke-linecap: round;
+    stroke-dasharray: 2 4;
+  }
+
+  .la-hatch-line {
+    stroke: var(--la-ink);
+    stroke-width: 0.8;
+  }
+
+  .la-hatch {
+    stroke: var(--la-ink);
+    stroke-width: 1.4;
+  }
+
+  .la-text {
+    fill: var(--la-ink);
+    font-family: var(--font-mono);
+  }
+
+  .la-caption {
+    font-size: 13px;
+  }
+
+  .la-num {
+    font-size: 10px;
+    font-weight: var(--font-weight-bold);
+  }
+
+  .la-sign {
+    font-weight: var(--font-weight-bold);
+  }
+
+  .la-fine {
+    font-size: 5.4px;
+  }
+
+  .la-strip-edge {
+    fill: none;
+    stroke: var(--la-ink);
+    stroke-width: 10;
+  }
+
+  .la-strip-paper {
+    fill: none;
+    stroke: var(--la-paper);
+    stroke-width: 7.4;
+  }
+
+  /* Motion ------------------------------------------------------------------------------- */
+  .la-boil {
+    filter: url(#landing-art-boil-a);
+    animation: la-boil 0.6s step-end infinite;
+  }
+
+  @keyframes la-boil {
+    0% {
+      filter: url(#landing-art-boil-a);
+    }
+
+    33.333% {
+      filter: url(#landing-art-boil-b);
+    }
+
+    66.667% {
+      filter: url(#landing-art-boil-c);
+    }
+  }
+
+  /* Two drawings of one thing (legs, wings, flames, rain), alternating; the second starts hidden. */
+  .la-frame-a {
+    animation: la-frame-a var(--la-frame, 0.5s) step-end infinite;
+  }
+
+  .la-frame-b {
+    opacity: 0;
+    animation: la-frame-b var(--la-frame, 0.5s) step-end infinite;
+  }
+
+  @keyframes la-frame-a {
+    0% {
+      opacity: 1;
+    }
+
+    50% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes la-frame-b {
+    0% {
+      opacity: 0;
+    }
+
+    50% {
+      opacity: 1;
+    }
+  }
+
+  /* The receipt printer: six copies of the fee text, a step apart, one at a time. */
+  .la-print {
+    animation: la-print 3s step-end infinite;
+  }
+
+  .la-print-later {
+    opacity: 0;
+  }
+
+  @keyframes la-print {
+    0% {
+      opacity: 1;
+    }
+
+    16.667%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  .la-bob {
+    animation: la-bob var(--la-bob, 0.5s) ease-in-out infinite;
+  }
+
+  @keyframes la-bob {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+
+    50% {
+      transform: translateY(var(--la-lift, -2.5px));
+    }
+  }
+
+  .la-float {
+    animation: la-float 1.5s ease-out infinite;
+  }
+
+  @keyframes la-float {
+    0% {
+      transform: translate(0, 0);
+      opacity: 0;
+    }
+
+    15% {
+      opacity: 1;
+    }
+
+    100% {
+      transform: translate(6px, -14px);
+      opacity: 0;
+    }
+  }
+
+  .la-chuckle {
+    animation: la-chuckle 0.3s ease-in-out infinite;
+  }
+
+  @keyframes la-chuckle {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+
+    50% {
+      transform: translateY(-1.4px);
+    }
+  }
+
+  .la-hat {
+    transform-box: fill-box;
+    transform-origin: 50% 100%;
+    animation: la-hat 6s ease-in-out infinite;
+  }
+
+  @keyframes la-hat {
+    0%,
+    68%,
+    90%,
+    100% {
+      transform: translate(0, 0) rotate(0deg);
+    }
+
+    74%,
+    84% {
+      transform: translate(3px, -10px) rotate(16deg);
+    }
+  }
+
+  .la-tilt {
+    transform-box: fill-box;
+    transform-origin: 50% 100%;
+    animation: la-tilt 3s ease-in-out infinite;
+  }
+
+  @keyframes la-tilt {
+    0%,
+    40%,
+    100% {
+      transform: rotate(0deg);
+    }
+
+    50%,
+    80% {
+      transform: rotate(-14deg);
+    }
+  }
+
+  .la-flap {
+    transform-box: fill-box;
+    transform-origin: 50% 0%;
+    animation: la-flap 0.6s ease-in-out infinite;
+  }
+
+  @keyframes la-flap {
+    0%,
+    100% {
+      transform: skewY(-2deg);
+    }
+
+    50% {
+      transform: skewY(2deg);
+    }
+  }
+
+  .la-shiver {
+    animation: la-shiver 0.4s steps(1) infinite;
+  }
+
+  @keyframes la-shiver {
+    0% {
+      transform: translateX(0);
+    }
+
+    25% {
+      transform: translateX(-1.2px);
+    }
+
+    50% {
+      transform: translateX(0.8px);
+    }
+
+    75% {
+      transform: translateX(-0.5px);
+    }
+  }
+
+  .la-sweat {
+    animation: la-sweat 0.75s ease-out infinite;
+  }
+
+  @keyframes la-sweat {
+    0% {
+      transform: translate(0, 0);
+      opacity: 0;
+    }
+
+    10% {
+      opacity: 1;
+    }
+
+    100% {
+      transform: translate(-8px, 5px);
+      opacity: 0;
+    }
+  }
+
+  .la-moth {
+    animation: la-moth 2s ease-in-out infinite;
+  }
+
+  @keyframes la-moth {
+    0%,
+    100% {
+      transform: translate(0, 0);
+    }
+
+    25% {
+      transform: translate(-5px, -5px);
+    }
+
+    50% {
+      transform: translate(1px, -10px);
+    }
+
+    75% {
+      transform: translate(5px, -4px);
+    }
+  }
+
+  .la-roll {
+    animation: la-roll 3s linear infinite;
+  }
+
+  @keyframes la-roll {
+    0% {
+      transform: translate(-46px, 0);
+      opacity: 0;
+      animation-timing-function: ease-out;
+    }
+
+    8% {
+      opacity: 1;
+    }
+
+    25% {
+      transform: translate(-23px, -8px);
+      animation-timing-function: ease-in;
+    }
+
+    50% {
+      transform: translate(0, 0);
+      animation-timing-function: ease-out;
+    }
+
+    75% {
+      transform: translate(23px, -6px);
+      animation-timing-function: ease-in;
+    }
+
+    92% {
+      opacity: 1;
+    }
+
+    100% {
+      transform: translate(46px, 0);
+      opacity: 0;
+    }
+  }
+
+  .la-spin {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: la-spin 1s linear infinite;
+  }
+
+  @keyframes la-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .la-breathe {
+    transform-box: fill-box;
+    transform-origin: 50% 100%;
+    animation: la-breathe 3s ease-in-out infinite;
+  }
+
+  @keyframes la-breathe {
+    0%,
+    100% {
+      transform: scale(1, 1);
+    }
+
+    50% {
+      transform: scale(1.03, 0.97);
+    }
+  }
+
+  .la-snore {
+    animation: la-snore 3s ease-out infinite;
+  }
+
+  @keyframes la-snore {
+    0% {
+      transform: translate(0, 0);
+      opacity: 0;
+    }
+
+    20% {
+      opacity: 1;
+    }
+
+    100% {
+      transform: translate(-12px, -24px);
+      opacity: 0;
+    }
+  }
+
+  .la-swing {
+    transform-box: fill-box;
+    transform-origin: 68% 0%;
+    animation: la-swing 2s ease-in-out infinite;
+  }
+
+  @keyframes la-swing {
+    0%,
+    100% {
+      transform: rotate(-5deg);
+    }
+
+    50% {
+      transform: rotate(5deg);
+    }
+  }
+
+  .la-dangle {
+    animation: la-dangle 2s ease-in-out infinite;
+  }
+
+  @keyframes la-dangle {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+
+    50% {
+      transform: translateY(5px);
+    }
+  }
+
+  .la-thread {
+    transform-box: fill-box;
+    transform-origin: 50% 0%;
+    animation: la-thread 2s ease-in-out infinite;
+  }
+
+  @keyframes la-thread {
+    0%,
+    100% {
+      transform: scaleY(1);
+    }
+
+    50% {
+      transform: scaleY(1.38);
+    }
+  }
+
+  .la-wave {
+    transform-box: fill-box;
+    transform-origin: 100% 90%;
+    animation: la-wave 0.6s ease-in-out infinite;
+  }
+
+  @keyframes la-wave {
+    0%,
+    100% {
+      transform: rotate(-18deg);
+    }
+
+    50% {
+      transform: rotate(12deg);
+    }
+  }
+
+  .la-pop {
+    transform-box: fill-box;
+    transform-origin: 0% 70%;
+    animation: la-pop 6s ease-out infinite;
+  }
+
+  @keyframes la-pop {
+    0%,
+    30% {
+      transform: scale(0);
+    }
+
+    36% {
+      transform: scale(1.22);
+    }
+
+    41%,
+    92% {
+      transform: scale(1);
+    }
+
+    97%,
+    100% {
+      transform: scale(0);
+    }
+  }
+
+  .la-tap {
+    animation: la-tap 6s ease-in-out infinite;
+  }
+
+  @keyframes la-tap {
+    0%,
+    18%,
+    34%,
+    100% {
+      transform: translate(0, 0);
+    }
+
+    22%,
+    30% {
+      transform: translate(3px, 2px);
+    }
+  }
+
+  .la-beep {
+    animation: la-beep 6s step-end infinite;
+  }
+
+  @keyframes la-beep {
+    0% {
+      opacity: 0;
+    }
+
+    22% {
+      opacity: 1;
+    }
+
+    25% {
+      opacity: 0;
+    }
+
+    27% {
+      opacity: 1;
+    }
+
+    31% {
+      opacity: 0;
+    }
+  }
+
+  .la-wag {
+    transform-box: fill-box;
+    transform-origin: 100% 100%;
+    animation: la-wag 0.3s ease-in-out infinite;
+  }
+
+  @keyframes la-wag {
+    0%,
+    100% {
+      transform: rotate(-12deg);
+    }
+
+    50% {
+      transform: rotate(14deg);
+    }
+  }
+
+  /* Marquee bulbs: odd and even swap. */
+  .la-bulb {
+    animation: la-bulb 0.6s step-end infinite;
+  }
+
+  .la-bulb.la-odd {
+    animation-delay: -0.3s;
+  }
+
+  @keyframes la-bulb {
+    0% {
+      fill: var(--la-ink);
+    }
+
+    50% {
+      fill: var(--la-paper);
+    }
+  }
+
+  .la-rattle {
+    animation: la-rattle 0.4s steps(1) infinite;
+  }
+
+  @keyframes la-rattle {
+    0% {
+      transform: translate(0, 0);
+    }
+
+    25% {
+      transform: translate(1.2px, -1px);
+    }
+
+    50% {
+      transform: translate(-1px, 0.6px);
+    }
+
+    75% {
+      transform: translate(0.6px, 1.2px);
+    }
+  }
+
+  .la-lurch {
+    animation: la-lurch 6s ease-in-out infinite;
+  }
+
+  @keyframes la-lurch {
+    0%,
+    58%,
+    88%,
+    100% {
+      transform: translate(0, 0);
+    }
+
+    64% {
+      transform: translate(-7px, 4px);
+    }
+
+    70% {
+      transform: translate(12px, -8px);
+    }
+
+    78% {
+      transform: translate(8px, -5px);
+    }
+  }
+
+  .la-puff {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: la-puff 1.2s ease-out infinite;
+  }
+
+  @keyframes la-puff {
+    0% {
+      transform: translate(0, 0) scale(0.4);
+      opacity: 1;
+    }
+
+    100% {
+      transform: translate(-28px, 11px) scale(1.7);
+      opacity: 0;
+    }
+  }
+
+  .la-march {
+    animation: la-march 0.6s linear infinite;
+  }
+
+  @keyframes la-march {
+    to {
+      stroke-dashoffset: -12;
+    }
+  }
+
+  .la-wobble {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: la-wobble 0.6s ease-in-out infinite;
+  }
+
+  @keyframes la-wobble {
+    0%,
+    100% {
+      transform: rotate(-5deg) scale(1);
+    }
+
+    50% {
+      transform: rotate(4deg) scale(1.12);
+    }
+  }
+
+  .la-rays {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: la-rays 6s linear infinite;
+  }
+
+  @keyframes la-rays {
+    to {
+      transform: rotate(36deg);
+    }
+  }
+
+  .la-blink {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: la-blink 6s linear infinite;
+  }
+
+  @keyframes la-blink {
+    0%,
+    44%,
+    48%,
+    100% {
+      transform: scaleY(1);
+    }
+
+    46% {
+      transform: scaleY(0.1);
+    }
+  }
+
+  .la-drift {
+    animation: la-drift 6s ease-in-out infinite;
+  }
+
+  @keyframes la-drift {
+    0%,
+    100% {
+      transform: translate(0, 0);
+    }
+
+    50% {
+      transform: translate(14px, -4px);
+    }
+  }
+
+  /* Phones: the scene is the backdrop under sign-in, as tall as the space left (up to 20rem) and
+     too wide to fit, so the view pans from the bank to Demo Issuer and back (12 s). 100cqi is the
+     showcase's width. */
+  @media (max-width: 54rem) {
+    .landing-art {
+      --la-paper: var(--color-canvas);
+    }
+
+    .landing-art svg {
+      width: auto;
+      height: min(100%, 20rem);
+      max-width: none;
+      aspect-ratio: 1000 / 372;
+      animation: la-pan 12s ease-in-out infinite;
+    }
+
+    @keyframes la-pan {
+      0%,
+      8%,
+      92%,
+      100% {
+        transform: translateX(0);
+      }
+
+      46%,
+      54% {
+        transform: translateX(calc(100cqi - 100%));
+      }
+    }
+  }
+}

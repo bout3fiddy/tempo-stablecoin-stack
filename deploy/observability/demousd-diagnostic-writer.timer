@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the 15-minute diagnostic writer session
+
+[Timer]
+OnBootSec=10s
+OnUnitActiveSec=5min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

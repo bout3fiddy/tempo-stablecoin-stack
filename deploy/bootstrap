@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Run on the dedicated EC2 host after mounting the reviewed encrypted disk. No formatting.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ $EUID == 0 ]]
+source deploy/pg-directory
+bash deploy/volume live
+case "${1:-}" in
+  existing) pg_existing /srv/demousd/postgres ;;
+  empty)
+    # Explicit fresh installation only. Never use this to resolve a missing existing cluster.
+    pg_create_parent /srv/demousd/postgres
+    ;;
+  *) echo 'Expected existing or empty' >&2; exit 2 ;;
+esac
+if [[ ! -d /srv/demousd/tls ]]; then install -d -m 0700 /srv/demousd/tls; fi
+if [[ ! -d /run/demousd ]]; then bash deploy/load-secrets; fi
+for name in issuer sponsor admin bootstrap migrator service; do
+  [[ -f /run/demousd/$name && ! -L /run/demousd/$name ]]
+done
+bash deploy/validate

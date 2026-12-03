@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Dedicated Linux Docker test host, no production inputs. Nothing under /srv or /run/demousd.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source deploy/pg-directory
+[[ $EUID == 0 && $(findmnt -nro FSTYPE --target /run) == tmpfs ]]
+umask 077
+tmp=$(mktemp -d /run/demousd-init-test.XXXXXXXX)
+cid=''
+engine() { docker --host unix:///var/run/docker.sock "$@"; }
+cleanup() {
+  if [[ -n $cid ]]; then engine rm -fv "$cid" >/dev/null; fi
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+pg_create_parent "$tmp/postgres"
+secrets=()
+for name in bootstrap migrator service; do
+  openssl rand -hex 32 > "$tmp/$name"
+  chown 0:999 "$tmp/$name"
+  chmod 0440 "$tmp/$name"
+  secrets+=(--mount "type=bind,src=$tmp/$name,dst=/run/secrets/$name,readonly")
+done
+cid=$(engine run -d --network none --pull never --log-driver none --restart no \
+  --pids-limit 128 --memory 384m --ulimit core=0 \
+  --mount "type=bind,src=$tmp/postgres,dst=/var/lib/postgresql" \
+  --mount "type=bind,src=$PWD/deploy/init.sql,dst=/docker-entrypoint-initdb.d/10-demousd.sql,ro" \
+  "${secrets[@]}" -e POSTGRES_DB=demousd -e POSTGRES_PASSWORD_FILE=/run/secrets/bootstrap \
+  -e 'POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=peer' postgres:18.7-trixie)
+for ((n=0; n<60; n++)); do
+  if engine exec "$cid" pg_isready -qh 127.0.0.1 -U postgres -d demousd; then break; fi
+  sleep 1
+done
+engine exec "$cid" pg_isready -qh 127.0.0.1 -U postgres -d demousd
+pg_existing "$tmp/postgres"
+result=$(engine exec -i -u postgres "$cid" psql -XqAt -v ON_ERROR_STOP=1 -d demousd <<'SQL'
+SELECT (SELECT count(*)=2 FROM pg_authid WHERE rolname IN ('migrator','service')
+          AND rolcanlogin AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication
+          OR rolbypassrls) AND rolpassword LIKE 'SCRAM-SHA-256$%')
+  AND (SELECT datdba='postgres'::regrole AND NOT EXISTS
+         (SELECT FROM aclexplode(coalesce(datacl,acldefault('d',datdba))) WHERE grantee=0)
+         FROM pg_database WHERE datname='demousd')
+  AND (SELECT NOT EXISTS
+         (SELECT FROM aclexplode(coalesce(nspacl,acldefault('n',nspowner))) WHERE grantee=0)
+         FROM pg_namespace WHERE nspname='public')
+  AND (SELECT nspowner='migrator'::regrole FROM pg_namespace WHERE nspname='ledger')
+  AND has_database_privilege('migrator','demousd','CONNECT')
+  AND has_database_privilege('service','demousd','CONNECT')
+  AND has_database_privilege('migrator','demousd','CREATE')
+  AND NOT has_database_privilege('service','demousd','CREATE')
+  AND has_schema_privilege('service','ledger','USAGE')
+  AND NOT has_schema_privilege('service','ledger','CREATE');
+SQL
+)
+[[ $result == t ]]
+printf '%s\n' 'Disposable PG 18 init, ownership, roles and ACL checks passed; no app started.'

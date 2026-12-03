@@ -1,0 +1,222 @@
+/*
+ * demoUSD design tokens: the single source of truth for colour, type, space, shape, depth and
+ * motion. Search this file before writing a literal in any other stylesheet; add a token only
+ * when a value recurs, and migrate every consumer.
+ *
+ * Two themes, one token set: every colour that differs by theme is `light-dark(<light>, <dark>)`,
+ * resolved by the root `color-scheme`. A few colours are deliberately shared by both themes
+ * (ink-inverse, accent, accent-a25 and the white highlights). The scheme follows the system
+ * preference until web/design/theme.ts records a manual choice as `html[data-theme]`. Light is an
+ * ivory canvas with white paper; dark is a light graphite, never near-black.
+ *
+ * Contrast (WCAG 2.x relative luminance, computed from these values). "Surfaces" means canvas,
+ * surface, surface-muted, surface-sunken and surface-raised; each figure is the lowest among
+ * them, with the surface that gives it. "Selected" is the flat highlight behind the current tab
+ * and navigation item.
+ * light (lowest on surface-muted): ink 15.6:1, ink-muted 8.3:1, ink-subtle 6.0:1,
+ * accent-ink (also focus and the focused field border) 6.7:1, success 5.4:1, warning 5.7:1,
+ * danger 5.8:1, field border 3.51:1.
+ * On selected: ink 14.1:1, ink-muted 7.5:1, ink-subtle 5.4:1.
+ * Status text on its own soft tint over surface-muted: success 4.72:1, warning 4.99:1,
+ * danger 4.95:1, accent-ink 5.74:1.
+ * dark (lowest on surface-raised): ink 10.8:1, ink-muted 6.9:1, ink-subtle 5.6:1,
+ * accent-ink (also focus and the focused field border) 6.8:1, success 6.9:1, warning 7.2:1,
+ * danger 6.0:1, field border 3.75:1.
+ * On selected: ink 9.3:1, ink-muted 6.0:1, ink-subtle 4.8:1.
+ * Status text on its own soft tint over surface-raised: success 5.17:1, warning 5.31:1,
+ * danger 4.61:1, accent-ink 5.06:1.
+ * ink-inverse (white) on primary fills: accent 6.13:1 in both themes; hover 7.2:1 light and
+ * 5.3:1 dark; active 8.6:1 light and 7.2:1 dark.
+ * Receipt paper (inside its card): light ink 15.9:1, ink-muted 8.4:1, ink-subtle 6.1:1,
+ * accent-ink 6.9:1, success 5.5:1, warning 5.9:1; dark ink 11.7:1, ink-muted 7.6:1,
+ * ink-subtle 6.1:1, accent-ink 7.4:1, success 7.6:1, warning 7.8:1.
+ * Translucent status tints fall below 4.5:1 over selected, so badges in an open row and the tab
+ * count use an opaque 12% tint over surface-raised: lowest 5.15:1 light, 4.79:1 dark (danger).
+ * The switch: off, a field-border edge (3.5:1 light, 3.75:1 dark) around a sunken well with an
+ * ink-subtle knob (6.2:1 light, 7.6:1 dark); on, an accent-ink edge (lowest 6.7:1 light, 6.8:1
+ * dark) around the accent fill with a white knob (6.13:1). The accent fill alone is below 3:1 on
+ * dark surfaces, so the edge, not the fill, carries the boundary.
+ * Chart series (the admin dashboard), lowest over every surface: light 4.3:1, dark 3.7:1.
+ * Not measured: other text on status tints, and text over translucent ink wells.
+ */
+@layer tokens {
+  :root {
+    color-scheme: light dark;
+
+    /* Canvas and surfaces. Light: ivory with warm paper steps. Dark: light graphite lifted one
+       step at a time. */
+    --color-canvas: light-dark(#fffff0, #1e2023);
+    --color-surface: light-dark(#fafaea, #25282c);
+    --color-surface-muted: light-dark(#f2f2e0, #2c2f34);
+    --color-surface-sunken: light-dark(#f6f6e5, #1a1c1f);
+    --color-surface-raised: light-dark(#ffffff, #303439);
+
+    /* The receipt sheet: a warm paper one step off the card in light, a related graphite in
+       dark. Its edge is the standard hairline ring and the paper shadow, not the fill. */
+    --color-paper: light-dark(#f5f4e8, #2b2e32);
+
+    /* The flat highlight behind the current tab and navigation item. */
+    --color-selected: light-dark(#e7e7d4, #3a3e44);
+    --color-scrim: light-dark(rgb(30 32 35 / 0.18), rgb(0 0 0 / 0.45));
+
+    /* Form control boundary (WCAG 1.4.11): at least 3.5:1 on every surface in both themes. */
+    --color-field-border: light-dark(#7b8088, #878d96);
+
+    /* Ink (text). */
+    --color-ink: light-dark(#17191c, #eceef1);
+    --color-ink-muted: light-dark(#43474e, #bdc1c7);
+    --color-ink-subtle: light-dark(#575c64, #a8adb5);
+    --color-ink-inverse: #ffffff;
+
+    /* Brand accent: one blue for the primary action and focus. */
+    --color-accent: #3352e0;
+    --color-accent-hover: light-dark(#2c49cc, #3d5cec);
+    --color-accent-active: light-dark(#243fb5, #2c49cc);
+    --color-accent-soft: light-dark(rgb(51 82 224 / 0.1), rgb(140 160 255 / 0.14));
+    --color-accent-soft-strong: light-dark(rgb(51 82 224 / 0.18), rgb(140 160 255 / 0.26));
+    --color-accent-ink: light-dark(#2a46c4, #aebcff);
+    --color-accent-a25: rgb(51 82 224 / 0.25);
+
+    /* Status. Every status also has a text label; colour is never the only signal. */
+    --color-success: light-dark(#17703f, #63d69d);
+    --color-success-soft: light-dark(rgb(23 112 63 / 0.1), rgb(99 214 157 / 0.14));
+    --color-warning: light-dark(#855300, #f2bb5e);
+    --color-warning-soft: light-dark(rgb(133 83 0 / 0.1), rgb(242 187 94 / 0.14));
+    --color-danger: light-dark(#b42318, #ff9690);
+    --color-danger-soft: light-dark(rgb(180 35 24 / 0.1), rgb(255 150 144 / 0.14));
+    --color-neutral-soft: light-dark(rgb(23 25 28 / 0.05), rgb(236 238 241 / 0.07));
+
+    /* Ink alphas over the canvas (hairlines and wells), shades for drops, white bevels. */
+    --color-ink-a03: light-dark(rgb(23 25 28 / 0.03), rgb(236 238 241 / 0.03));
+    --color-ink-a05: light-dark(rgb(23 25 28 / 0.05), rgb(236 238 241 / 0.05));
+    --color-ink-a08: light-dark(rgb(23 25 28 / 0.08), rgb(236 238 241 / 0.08));
+    --color-ink-a12: light-dark(rgb(23 25 28 / 0.12), rgb(236 238 241 / 0.12));
+    --color-ink-a16: light-dark(rgb(23 25 28 / 0.16), rgb(236 238 241 / 0.16));
+    --color-ink-a24: light-dark(rgb(23 25 28 / 0.24), rgb(236 238 241 / 0.24));
+    --color-ink-a40: light-dark(rgb(23 25 28 / 0.4), rgb(236 238 241 / 0.4));
+    --color-shade-soft: light-dark(rgb(40 36 20 / 0.06), rgb(0 0 0 / 0.22));
+    --color-shade-strong: light-dark(rgb(40 36 20 / 0.14), rgb(0 0 0 / 0.38));
+    --color-highlight-06: rgb(255 255 255 / 0.06);
+    --color-highlight-12: rgb(255 255 255 / 0.12);
+    --color-highlight-24: rgb(255 255 255 / 0.24);
+
+    /* Categorical chart series (the admin dashboard), one hue each: deeper on ivory, brighter on
+       graphite. Charts always carry their numbers in text; colour is never the only signal. */
+    --color-series-1: light-dark(#2f6bc4, #5b9bf0);
+    --color-series-2: light-dark(#c0461a, #ec7a45);
+    --color-series-3: light-dark(#13805a, #3dbb8a);
+    --color-series-4: light-dark(#9a6500, #d9a136);
+    --color-series-5: light-dark(#b53d6a, #e3709a);
+    --color-series-6: light-dark(#6a5bcc, #a598f2);
+    --color-series-7: light-dark(#73716a, #8d8c86);
+
+    /* Typography: one typeface. Berkeley Mono when provisioned (fonts/provision.ts), else Geist
+       Mono; both ship 400 and 700. Tabular figures everywhere. */
+    --font-mono: 'Berkeley Mono', 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    --font-sans: var(--font-mono);
+    --text-2xs: 0.6875rem;
+    --text-xs: 0.75rem;
+    --text-sm: 0.8125rem;
+    --text-base: 0.875rem;
+    --text-md: 0.9375rem;
+    --text-lg: 1rem;
+    --text-xl: 1.25rem;
+    --text-2xl: 1.5rem;
+    --text-3xl: 2rem;
+    --text-display: clamp(2.25rem, 4vw, 3.25rem);
+    --font-weight-regular: 400;
+    --font-weight-medium: 400;
+    --font-weight-semibold: 700;
+    --font-weight-bold: 700;
+    --line-height-tight: 1.1;
+    --line-height-snug: 1.3;
+    --line-height-normal: 1.55;
+    --tracking-tight: -0.01em;
+    --tracking-display: -0.01em; /* mono digits stay apart: amounts read at a glance */
+    --tracking-caps: 0.08em;
+    --tracking-ui: 0; /* sentence-case controls and labels */
+
+    /* Space: 4px steps. */
+    --space-1: 0.25rem;
+    --space-2: 0.5rem;
+    --space-3: 0.75rem;
+    --space-4: 1rem;
+    --space-5: 1.25rem;
+    --space-6: 1.5rem;
+    --space-7: 1.75rem;
+    --space-8: 2rem;
+    --space-10: 2.5rem;
+    --space-12: 3rem;
+    --space-16: 4rem;
+
+    /* Shape. Everything a reader works with is square: panels, cards, fields, callouts, buttons,
+       tabs, badges, the switch and the receipt. Only marks are round (--radius-full): avatars,
+       status dots and step markers. The scale stays so a future rounding change is one edit. */
+    --radius-sm: 0;
+    --radius-md: 0;
+    --radius-lg: 0;
+    --radius-xl: 0;
+    --radius-2xl: 0;
+    --radius-full: 999px;
+
+    /* Depth: a workstation is flat. Hairline rings separate things; only floating layers (the
+       receipt sheet, toasts, the open phone menu) cast a soft drop. Nothing lifts or bevels. */
+    --ring-inset-subtle: inset 0 0 0 1px var(--color-ink-a08);
+    --ring-inset-standard: inset 0 0 0 1px var(--color-ink-a12);
+    --ring-inset-strong: inset 0 0 0 1px var(--color-ink-a24);
+    --ring-control: inset 0 0 0 1px var(--color-ink-a40);
+    --card-shadow-rest: var(--ring-inset-standard);
+    --field-well: inset 0 1px 2px var(--color-shade-soft);
+    --shadow-md: 0 12px 32px -8px var(--color-shade-strong), 0 2px 6px var(--color-shade-soft);
+    --shadow-paper:
+      var(--ring-inset-standard), 0 1px 2px var(--color-shade-soft),
+      0 10px 24px -14px var(--color-shade-strong);
+
+    /* The receipt's dotted rules between its sections. */
+    --rule-dotted: 2px dotted var(--color-ink-a24);
+
+    /* Focus: every interactive element uses the outline tokens on :focus-visible. A focused
+       field's boundary is --color-field-border-focus, the focus ink: at least 5.8:1 on every
+       surface and the selected highlight in both themes. Never the accent fill, which is 2.4:1
+       on the dark card. */
+    --color-focus: var(--color-accent-ink);
+    --color-field-border-focus: var(--color-focus);
+    --focus-outline: 2px solid var(--color-focus);
+    --focus-outline-offset: 2px;
+
+    /* Motion. */
+    --duration-instant: 100ms;
+    --duration-fast: 150ms;
+    --duration-normal: 200ms;
+    --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --ease-spring: cubic-bezier(0.34, 1.3, 0.64, 1);
+
+    /* Layout. The columns follow the screen: the sidebar gives laptops their width back, the
+       details column is narrow where space is short, and both content and details grow on wide
+       screens instead of floating in an empty canvas. */
+    --layout-sidebar: clamp(13.5rem, 8rem + 7vw, 16.5rem);
+    --layout-content-max: clamp(46rem, 26rem + 22vw, 58rem);
+    --layout-inspector: clamp(18rem, 26vw - 4rem, 28rem);
+    --layout-receipt: 25rem; /* a thermal roll: narrow enough to read as one column */
+    --layout-gutter: clamp(1rem, 4vw, 3rem);
+    --layout-header-height: 3.5rem;
+    --control-height-xs: 1.75rem;
+    --control-height-sm: 2rem;
+    --control-height-md: 2.375rem;
+    --control-height-lg: 2.75rem;
+    --control-height-field: 3rem;
+    --icon-size-sm: 1rem;
+    --icon-size-md: 1.25rem;
+  }
+
+  /* A manual choice (web/design/theme.ts) pins the scheme; without one the system decides. */
+  :root[data-theme='light'] {
+    color-scheme: light;
+  }
+
+  :root[data-theme='dark'] {
+    color-scheme: dark;
+  }
+}

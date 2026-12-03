@@ -1,0 +1,835 @@
+{
+  "version": 1,
+  "trace_specs": [
+    "trace/MintRedemptionAccountingTrace.tla"
+  ],
+  "checks": [
+    {
+      "id": "recovery/enrollment-safety",
+      "module": "recovery/EnrollmentLane.tla",
+      "config": "recovery/en-safety.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "recovery/enrollment-live",
+      "module": "recovery/EnrollmentLane.tla",
+      "config": "recovery/en-live.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "AttemptsEnd"
+      ]
+    },
+    {
+      "id": "recovery/enrollment-login",
+      "module": "recovery/EnrollmentLane.tla",
+      "config": "recovery/en-login.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "ALoginAfterFailedEnroll"
+      ]
+    },
+    {
+      "id": "recovery/enrollment-recover",
+      "module": "recovery/EnrollmentLane.tla",
+      "config": "recovery/en-recover.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "AttemptsEnd",
+        "LoginRecovers"
+      ]
+    },
+    {
+      "id": "recovery/enrollment-strand",
+      "module": "recovery/EnrollmentLane.tla",
+      "config": "recovery/en-strand.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoStrandedEnrollment"
+      ]
+    },
+    {
+      "id": "recovery/enrollment-fixed-safety",
+      "module": "recovery/EnrollmentLane.tla",
+      "config": "recovery/en-fixed-safety.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "recovery/enrollment-fixed-recover",
+      "module": "recovery/EnrollmentLane.tla",
+      "config": "recovery/en-fixed-recover.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "recovery/promotion-safety",
+      "module": "recovery/PromotionLane.tla",
+      "config": "recovery/pr-safety.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "recovery/promotion-next",
+      "module": "recovery/PromotionLane.tla",
+      "config": "recovery/pr-next.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NextAttemptCanSucceed"
+      ]
+    },
+    {
+      "id": "recovery/promotion-recover",
+      "module": "recovery/PromotionLane.tla",
+      "config": "recovery/pr-recover.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NextAttemptRecovers"
+      ]
+    },
+    {
+      "id": "recovery/promotion-fixed-safety",
+      "module": "recovery/PromotionLane.tla",
+      "config": "recovery/pr-fixed-safety.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "recovery/promotion-fixed-recover",
+      "module": "recovery/PromotionLane.tla",
+      "config": "recovery/pr-fixed-recover.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "recovery/lane-safety",
+      "module": "recovery/RecoveryLane.tla",
+      "config": "recovery/safety.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "recovery/lane-dead",
+      "module": "recovery/RecoveryLane.tla",
+      "config": "recovery/dead.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoDeadSealed"
+      ]
+    },
+    {
+      "id": "recovery/lane-next",
+      "module": "recovery/RecoveryLane.tla",
+      "config": "recovery/lane.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NextRequestCanSucceed"
+      ]
+    },
+    {
+      "id": "recovery/lane-live",
+      "module": "recovery/RecoveryLane.tla",
+      "config": "recovery/live.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "RequestsEnd"
+      ]
+    },
+    {
+      "id": "recovery/lane-recovers",
+      "module": "recovery/RecoveryLane.tla",
+      "config": "recovery/lane-live.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "LaneRecovers"
+      ]
+    },
+    {
+      "id": "recovery/lane-fixed-safety",
+      "module": "recovery/RecoveryLane.tla",
+      "config": "recovery/fixed-safety.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "recovery/lane-fixed-live",
+      "module": "recovery/RecoveryLane.tla",
+      "config": "recovery/fixed-live.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "recovery/lane-fixed-lane",
+      "module": "recovery/RecoveryLane.tla",
+      "config": "recovery/fixed-lane.cfg",
+      "tier": "slow",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/links-repo",
+      "module": "beyond/identity/LinkCheckout.tla",
+      "config": "beyond/identity/links-repo.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NotStuckPending"
+      ]
+    },
+    {
+      "id": "beyond/links-repo-pay",
+      "module": "beyond/identity/LinkCheckout.tla",
+      "config": "beyond/identity/links-repo-pay.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/links-skew",
+      "module": "beyond/identity/LinkCheckout.tla",
+      "config": "beyond/identity/links-skew.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoDoublePay"
+      ]
+    },
+    {
+      "id": "beyond/links-fixed",
+      "module": "beyond/identity/LinkCheckout.tla",
+      "config": "beyond/identity/links-fixed.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/links-head-4a42657",
+      "module": "beyond/identity/LinkCheckout.tla",
+      "config": "beyond/identity/links-head-4a42657.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoDoublePay"
+      ]
+    },
+    {
+      "id": "beyond/login-repo",
+      "module": "beyond/identity/LoginCutover.tla",
+      "config": "beyond/identity/login-repo.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/login-nocap",
+      "module": "beyond/identity/LoginCutover.tla",
+      "config": "beyond/identity/login-nocap.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoEarlyB"
+      ]
+    },
+    {
+      "id": "beyond/login-nocred",
+      "module": "beyond/identity/LoginCutover.tla",
+      "config": "beyond/identity/login-nocred.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoAAfterArm"
+      ]
+    },
+    {
+      "id": "beyond/login-nocred-ctr",
+      "module": "beyond/identity/LoginCutover.tla",
+      "config": "beyond/identity/login-nocred-ctr.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "CounterMonotone"
+      ]
+    },
+    {
+      "id": "beyond/issuer-honest",
+      "module": "beyond/ledger/IssuerLane.tla",
+      "config": "beyond/ledger/issuer-honest.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/issuer-gap",
+      "module": "beyond/ledger/IssuerLane.tla",
+      "config": "beyond/ledger/issuer-gap.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "AttemptResolves"
+      ]
+    },
+    {
+      "id": "beyond/sponsored-honest",
+      "module": "beyond/ledger/SponsoredLane.tla",
+      "config": "beyond/ledger/lane-honest.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/sponsored-attack",
+      "module": "beyond/ledger/SponsoredLane.tla",
+      "config": "beyond/ledger/lane-attack.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "LaneFrees"
+      ]
+    },
+    {
+      "id": "beyond/sponsored-attack-outage",
+      "module": "beyond/ledger/SponsoredLane.tla",
+      "config": "beyond/ledger/lane-attack-outage.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "FloatDrains"
+      ]
+    },
+    {
+      "id": "beyond/sponsored-effect-only",
+      "module": "beyond/ledger/SponsoredLane.tla",
+      "config": "beyond/ledger/lane-effect-only.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "LaneFrees"
+      ]
+    },
+    {
+      "id": "beyond/sponsored-fixed-live",
+      "module": "beyond/ledger/SponsoredLane.tla",
+      "config": "beyond/ledger/lane-fixed-live.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/sponsored-fixed-live2",
+      "module": "beyond/ledger/SponsoredLane.tla",
+      "config": "beyond/ledger/lane-fixed-live2.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/sponsored-safety",
+      "module": "beyond/ledger/SponsoredLane.tla",
+      "config": "beyond/ledger/lane-safety.cfg",
+      "tier": "slow",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/sponsored-fixed",
+      "module": "beyond/ledger/SponsoredLane.tla",
+      "config": "beyond/ledger/lane-fixed.cfg",
+      "tier": "slow",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/fence-none-live",
+      "module": "beyond/ops/RevisionFence.tla",
+      "config": "beyond/ops/fence-none-live.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "Recovers"
+      ]
+    },
+    {
+      "id": "beyond/fence-none-strand",
+      "module": "beyond/ops/RevisionFence.tla",
+      "config": "beyond/ops/fence-none-strand.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NotStranded"
+      ]
+    },
+    {
+      "id": "beyond/fence-gap-live",
+      "module": "beyond/ops/RevisionFence.tla",
+      "config": "beyond/ops/fence-gap-live.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/fence-gap-rewind",
+      "module": "beyond/ops/RevisionFence.tla",
+      "config": "beyond/ops/fence-gap-rewind.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoStaleAdmit"
+      ]
+    },
+    {
+      "id": "beyond/fence-xid-live",
+      "module": "beyond/ops/RevisionFence.tla",
+      "config": "beyond/ops/fence-xid-live.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/fence-xid-rewind",
+      "module": "beyond/ops/RevisionFence.tla",
+      "config": "beyond/ops/fence-xid-rewind.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/pool-asis",
+      "module": "beyond/ops/PoolLane.tla",
+      "config": "beyond/ops/lane-asis.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoResurrect"
+      ]
+    },
+    {
+      "id": "beyond/pool-clearonly",
+      "module": "beyond/ops/PoolLane.tla",
+      "config": "beyond/ops/lane-clearonly.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoStaleNonceHalt"
+      ]
+    },
+    {
+      "id": "beyond/pool-console",
+      "module": "beyond/ops/PoolLane.tla",
+      "config": "beyond/ops/lane-console.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoResurrect"
+      ]
+    },
+    {
+      "id": "beyond/pool-fixed",
+      "module": "beyond/ops/PoolLane.tla",
+      "config": "beyond/ops/lane-fixed.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/codes-current",
+      "module": "beyond/ui/RecoveryCodes.tla",
+      "config": "beyond/ui/codes_current.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoSilentDiscard"
+      ]
+    },
+    {
+      "id": "beyond/codes-fixed",
+      "module": "beyond/ui/RecoveryCodes.tla",
+      "config": "beyond/ui/codes_fixed.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/journal-mutant",
+      "module": "beyond/ui/PaymentJournal.tla",
+      "config": "beyond/ui/journal_mutant.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "OneLiveSignature"
+      ]
+    },
+    {
+      "id": "beyond/journal-safety-409",
+      "module": "beyond/ui/PaymentJournal.tla",
+      "config": "beyond/ui/journal_safety_409.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/journal-safety-412",
+      "module": "beyond/ui/PaymentJournal.tla",
+      "config": "beyond/ui/journal_safety_412.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/journal-witness-409",
+      "module": "beyond/ui/PaymentJournal.tla",
+      "config": "beyond/ui/journal_witness_409.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/journal-witness-412",
+      "module": "beyond/ui/PaymentJournal.tla",
+      "config": "beyond/ui/journal_witness_412.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NeverResignAfterStale"
+      ]
+    },
+    {
+      "id": "beyond/start-current",
+      "module": "beyond/ui/StartRetry.tla",
+      "config": "beyond/ui/start_current.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "DeadOnlyBehindProof"
+      ]
+    },
+    {
+      "id": "beyond/start-current-strict",
+      "module": "beyond/ui/StartRetry.tla",
+      "config": "beyond/ui/start_current_strict.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "DisplayedHasRow"
+      ]
+    },
+    {
+      "id": "beyond/start-supersede",
+      "module": "beyond/ui/StartRetry.tla",
+      "config": "beyond/ui/start_supersede.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/start-supersede-strict",
+      "module": "beyond/ui/StartRetry.tla",
+      "config": "beyond/ui/start_supersede_strict.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "DisplayedHasRow"
+      ]
+    },
+    {
+      "id": "beyond/start-invalid",
+      "module": "beyond/ui/StartRetry.tla",
+      "config": "beyond/ui/start-invalid.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "outflow/clock-skew-current",
+      "module": "outflow/OutflowPauseRecovery.tla",
+      "config": "outflow/outflow-clock-skew-current.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoPermanentDesync"
+      ]
+    },
+    {
+      "id": "outflow/clock-skew-fixed-drop",
+      "module": "outflow/OutflowPauseRecovery.tla",
+      "config": "outflow/outflow-clock-skew-fixed-drop.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "outflow/payment-fee-current",
+      "module": "outflow/OutflowPauseRecovery.tla",
+      "config": "outflow/outflow-payment-fee-current.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoSponsorFeeLossOnPause"
+      ]
+    },
+    {
+      "id": "outflow/payment-fee-fixed",
+      "module": "outflow/OutflowPauseRecovery.tla",
+      "config": "outflow/outflow-payment-fee-fixed.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "outflow/payment-race-current",
+      "module": "outflow/OutflowPauseRecovery.tla",
+      "config": "outflow/outflow-payment-race-current.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoOutflowAfterRecoveryOpen"
+      ]
+    },
+    {
+      "id": "outflow/float-dry-current",
+      "module": "outflow/OutflowPauseRecovery.tla",
+      "config": "outflow/outflow-float-dry-current.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "EventuallyUnblocksOnClose"
+      ]
+    },
+    {
+      "id": "outflow/tx-revert-current",
+      "module": "outflow/OutflowPauseRecovery.tla",
+      "config": "outflow/outflow-tx-revert-current.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "SealedEventuallyClears"
+      ]
+    },
+    {
+      "id": "outflow/honest",
+      "module": "outflow/OutflowPauseRecovery.tla",
+      "config": "outflow/outflow-honest.cfg",
+      "tier": "slow",
+      "expect": "pass"
+    },
+    {
+      "id": "outflow/clock-skew-fixed",
+      "module": "outflow/OutflowPauseRecovery.tla",
+      "config": "outflow/outflow-clock-skew-fixed.cfg",
+      "tier": "slow",
+      "expect": "pass"
+    },
+    {
+      "id": "accounting/direct-redeem-current",
+      "module": "accounting/MintRedemptionAccounting.tla",
+      "config": "accounting/accounting-direct-redeem-current.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "DirectRedemptionsEventuallyPaid"
+      ]
+    },
+    {
+      "id": "accounting/quarantine-current",
+      "module": "accounting/MintRedemptionAccounting.tla",
+      "config": "accounting/accounting-quarantine-current.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "DepositsEventuallyResolve"
+      ]
+    },
+    {
+      "id": "accounting/direct-redeem-fixed",
+      "module": "accounting/MintRedemptionAccounting.tla",
+      "config": "accounting/accounting-direct-redeem-fixed.cfg",
+      "tier": "slow",
+      "expect": "pass"
+    },
+    {
+      "id": "accounting/safety-current",
+      "module": "accounting/MintRedemptionAccounting.tla",
+      "config": "accounting/accounting-safety-current.cfg",
+      "tier": "slow",
+      "expect": "pass"
+    },
+    {
+      "id": "accounting/all-fixed",
+      "module": "accounting/MintRedemptionAccounting.tla",
+      "config": "accounting/accounting-all-fixed.cfg",
+      "tier": "slow",
+      "expect": "pass"
+    },
+    {
+      "id": "payments/userpays-honest",
+      "module": "payments/UserPaysFallback.tla",
+      "config": "payments/userpays-honest.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "payments/userpays-reserve-livelock-current",
+      "module": "payments/UserPaysFallback.tla",
+      "config": "payments/userpays-reserve-livelock-current.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoBind409Trap"
+      ]
+    },
+    {
+      "id": "payments/userpays-reserve-livelock-fixed",
+      "module": "payments/UserPaysFallback.tla",
+      "config": "payments/userpays-reserve-livelock-fixed.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "payments/userpays-early-broadcast-current",
+      "module": "payments/UserPaysFallback.tla",
+      "config": "payments/userpays-early-broadcast-current.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "Safety"
+      ]
+    },
+    {
+      "id": "payments/userpays-conflict-current",
+      "module": "payments/UserPaysFallback.tla",
+      "config": "payments/userpays-conflict-current.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoConflictingFeeSettlement"
+      ]
+    },
+    {
+      "id": "payments/userpays-all-fixed",
+      "module": "payments/UserPaysFallback.tla",
+      "config": "payments/userpays-all-fixed.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "head-drift/codes-head-current",
+      "module": "head-drift/RecoveryCodesHead.tla",
+      "config": "head-drift/codes-head-current.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoSilentDiscard"
+      ]
+    },
+    {
+      "id": "head-drift/fence-head-physical-rewind",
+      "module": "head-drift/RevisionFenceHead.tla",
+      "config": "head-drift/fence-head-physical-rewind.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "NoStaleAdmit"
+      ]
+    },
+    {
+      "id": "head-drift/start-head-current",
+      "module": "head-drift/StartRetryHead.tla",
+      "config": "head-drift/start-head-current.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "ShownStaysLive"
+      ]
+    },
+    {
+      "id": "beyond/sponsored-owned-cap-bug",
+      "module": "beyond/ledger/SponsoredLane.tla",
+      "config": "beyond/ledger/lane-owned-cap-bug.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "WalletNotLockedOut"
+      ]
+    },
+    {
+      "id": "beyond/sponsored-owned-cap-fixed",
+      "module": "beyond/ledger/SponsoredLane.tla",
+      "config": "beyond/ledger/lane-owned-cap-fixed.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/sponsored-strangers-bug",
+      "module": "beyond/ledger/SponsoredLane.tla",
+      "config": "beyond/ledger/lane-strangers-bug.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "LaneFrees"
+      ]
+    },
+    {
+      "id": "beyond/sponsored-strangers-fixed",
+      "module": "beyond/ledger/SponsoredLane.tla",
+      "config": "beyond/ledger/lane-strangers-fixed.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "beyond/links-held-memo-bug",
+      "module": "beyond/identity/LinkCheckout.tla",
+      "config": "beyond/identity/links-held-memo-bug.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "ScannerNeverHalts"
+      ]
+    },
+    {
+      "id": "beyond/links-held-memo-fixed",
+      "module": "beyond/identity/LinkCheckout.tla",
+      "config": "beyond/identity/links-held-memo-fixed.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "head-drift/codes-head-fixed",
+      "module": "head-drift/RecoveryCodesHead.tla",
+      "config": "head-drift/codes-head-fixed.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "head-drift/start-head-fixed",
+      "module": "head-drift/StartRetryHead.tla",
+      "config": "head-drift/start-head-fixed.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "outflow/float-dry-fixed",
+      "module": "outflow/OutflowPauseRecovery.tla",
+      "config": "outflow/outflow-float-dry-fixed.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "outflow/tx-revert-fixed",
+      "module": "outflow/OutflowPauseRecovery.tla",
+      "config": "outflow/outflow-tx-revert-fixed.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "outflow/payment-race-fixed",
+      "module": "outflow/OutflowPauseRecovery.tla",
+      "config": "outflow/outflow-payment-race-fixed.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    },
+    {
+      "id": "recovery/lane-ext-nonce-bug",
+      "module": "recovery/RecoveryLane.tla",
+      "config": "recovery/ext-nonce-bug.cfg",
+      "tier": "fast",
+      "expect": "violation",
+      "violated": [
+        "RequestsEnd"
+      ]
+    },
+    {
+      "id": "recovery/lane-ext-nonce-fixed",
+      "module": "recovery/RecoveryLane.tla",
+      "config": "recovery/ext-nonce-fixed.cfg",
+      "tier": "fast",
+      "expect": "pass"
+    }
+  ]
+}

@@ -1,0 +1,324 @@
+#!/usr/bin/env bash
+# Builds, applies and verifies the isolated Fee AMM pool funding broker for one hosted run.
+# ./deploy.sh calls it as its own step; rerunning it is safe and reuses what has not changed.
+#
+#   deploy/pool-broker/apply [--plan] RUN_DIR STATE_DIR MANIFEST INVENTORY
+#
+# --plan packages, initializes the same backend and runs the same guarded plan, then stops
+# before apply and verification: it changes no AWS resource and writes no outputs. Review the
+# listed changes and STATE_DIR/pool-broker-plan.log; a later run without --plan plans again.
+#
+# Every input is derived from what the hosted run already has; nothing is written by hand:
+#   RUN_DIR/staging.tfvars.json   the run's Terraform inputs: account_id and run_id
+#   RUN_DIR/staging.tfbackend     the run's S3 backend; this root uses the same bucket and
+#                                 settings with its own key, pool-broker.tfstate beside the run's
+#   INVENTORY                     ./deploy.sh's infra output; names the run's <run_id>-host role
+#   MANIFEST                      the serving release's manifest; its digest is pinned
+# STATE_DIR (private, outside the repository) receives the generated tfvars, the package,
+# Terraform data and the outputs.
+#
+# Steps: package (reproducible zip of server/pool-funding, the Lambda entry, the lockfile's
+# viem and ox closure and the manifest; rebuilt only when an input changes), terraform plan and
+# apply of infra/hosted-staging/pool-broker (refusing any delete or replace, and refusing to
+# create a float key while one already exists outside this state), then read-only checks of
+# real state: no function URL, resource policy or reserved concurrency, account capacity for
+# the relay's one invoke plus this probe, a non-exportable secp256k1 key, the instance role
+# allowed only the pinned version and denied the key, journal and broker role, and a status
+# probe through the published version. Outputs: STATE_DIR/pool-broker.env (the host relay's
+# environment, public values only) and STATE_DIR/pool-broker.json.
+#
+# Needs aws (the demo account's operator), terraform, jq, node 24, npm, zip and shasum.
+#
+# Operations and recovery (./deploy.sh broker runs this, then installs and checks the relay):
+#   - Relay down or misconfigured: the dashboard stops offering the pool (no socket or a
+#     relay.json for another manifest); confirmed top-ups keep their state. Rerun
+#     ./deploy.sh broker; journalctl -u demousd-pool-relay shows the relay's own log.
+#   - A top-up left `executing` (lost answer): its visitor's next confirmation after the
+#     two-minute claim asks the broker again with the same request ID; status reads observe it.
+#     Neither can sign twice: the broker's journal holds one record per ID.
+#   - An unclear send (timeout or lost node answer): the broker never resubmits the stored
+#     bytes. Only the invocation that stored them sends, once; later calls only read the chain
+#     until the hash is final or reverted, or its validity passes with the float nonce unmoved
+#     (expired, nothing spent). Do not rebroadcast it by hand; a new top-up gets a new request.
+#     Faucet requests are never repeated for the same request ID either.
+#   - A halted lane (an impossible chain state; top-ups end `uncertain` or refused): nothing is
+#     signed until an operator compares the journal's lane and requests with the float's
+#     finalized nonce and receipts in the explorer, then clears the halt with
+#     deploy/pool-broker/unhalt.ts (usage in its header). It takes the finalized nonce in one
+#     conditional write on the reviewed version. Never edit the lane or request records by hand;
+#     the KMS key and journal are never deleted here.
+#   - State: this root's state is pool-broker.tfstate beside the run's key. A plan that would
+#     create a float key while alias/<run_id>-pool-float exists is refused: recover the state
+#     object instead of creating a second key. Only KMS's explicit NotFoundException for that
+#     alias counts as absent; any other lookup failure refuses the plan.
+set -euo pipefail
+
+die() { printf 'pool-broker: %s\n' "$*" >&2; exit 1; }
+note() { printf 'pool-broker: %s\n' "$*"; }
+sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+
+PLAN_ONLY=0
+[[ ${1-} == --plan ]] && PLAN_ONLY=1 && shift
+[[ $# -eq 4 ]] ||
+  die "usage: deploy/pool-broker/apply [--plan] RUN_DIR STATE_DIR MANIFEST INVENTORY"
+RUN_DIR=$1 STATE=$2 MANIFEST=$3 INVENTORY=$4
+
+# The root's fixed region (infra/hosted-staging/pool-broker), also when run without ./deploy.sh:
+# a key lookup in another region would report the run's float key absent.
+export AWS_REGION=eu-north-1 AWS_PAGER=''
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+TF=$REPO/infra/hosted-staging/pool-broker
+RUN_VARS=$RUN_DIR/staging.tfvars.json
+BACKEND=$RUN_DIR/staging.tfbackend
+VARS=$STATE/pool-broker.tfvars.json
+ZIP=$STATE/pool-broker.zip
+PROBE_ID=00000000-0000-4000-8000-000000000000
+
+# Relay invokes run one at a time; the deploy probe may overlap one of them.
+MIN_UNRESERVED=2
+
+for tool in aws terraform jq node npm zip shasum; do
+  command -v "$tool" > /dev/null || die "missing $tool"
+done
+[[ -s $RUN_VARS && -s $BACKEND && -s $MANIFEST && -s $INVENTORY ]] ||
+  die "missing $RUN_VARS, $BACKEND, the manifest or the inventory"
+mkdir -p "$STATE"
+for dir in "$RUN_DIR" "$STATE"; do
+  case "$(cd "$dir" && pwd)/" in "$REPO"/*) die "$dir is inside the repository" ;; esac
+  [[ -z $(find "$dir" -maxdepth 0 -perm -o=r) ]] || die "$dir must not be world-readable"
+done
+[[ $(node -p 'process.versions.node.split(".")[0]') -ge 24 ]] || die "node 24 or later required"
+MANIFEST_SHA256=$(sha "$MANIFEST")
+
+# ---------------------------------------------------------------- derived inputs
+
+RUN_ID=$(jq -er '.run_id | select(test("^[a-z][a-z0-9-]{2,30}$"))' "$RUN_VARS") ||
+  die "$RUN_VARS has no run_id"
+ACCOUNT=$(jq -er '.account_id | select(test("^[0-9]{12}$"))' "$RUN_VARS") ||
+  die "$RUN_VARS has no account_id"
+jq -e --arg r "$RUN_ID" --arg a "$ACCOUNT" '.run_id == $r and .account_id == $a' \
+  "$INVENTORY" > /dev/null || die "the inventory belongs to another run or account"
+HOST_ROLE=$RUN_ID-host
+jq -e --arg n "$HOST_ROLE" '.role_names | index($n)' "$INVENTORY" > /dev/null ||
+  die "the inventory lists no $HOST_ROLE role"
+
+# The run's backend key, as `key = "…"` on one line; this root's state sits beside it.
+RUN_KEY=$(sed -nE 's/^[[:space:]]*key[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*$/\1/p' \
+  "$BACKEND")
+[[ -n $RUN_KEY && $RUN_KEY != *$'\n'* ]] ||
+  die "$BACKEND names no single key; the broker's state key is derived from it"
+KEY=pool-broker.tfstate
+[[ $RUN_KEY == */* ]] && KEY=${RUN_KEY%/*}/$KEY
+[[ $KEY != "$RUN_KEY" ]] || die "the derived state key equals the run's own key"
+
+jq -n --arg a "$ACCOUNT" --arg r "$RUN_ID" --arg role "$HOST_ROLE" --arg m "$MANIFEST_SHA256" \
+  '{account_id: $a, run_id: $r, instance_role_name: $role, manifest_sha256: $m}' > "$VARS.next"
+mv "$VARS.next" "$VARS"
+
+# ---------------------------------------------------------------- package
+
+inputs() {
+  (cd "$REPO" && ls server/pool-funding/*.ts deploy/pool-broker/handler.ts \
+    deploy/pool-broker/index.mjs package.json package-lock.json | LC_ALL=C sort |
+    xargs shasum -a 256)
+  printf '%s manifest\n' "$MANIFEST_SHA256"
+}
+
+package() {
+  local key stage=$STATE/pool-broker-build
+  key=$(inputs | shasum -a 256 | cut -d' ' -f1)
+  if [[ -s $ZIP && $(cat "$STATE/pool-broker.key" 2> /dev/null) == "$key" ]]; then
+    note "package unchanged"
+    return
+  fi
+  rm -rf "$stage" && mkdir -p "$stage/install" "$stage/package/server/pool-funding" \
+    "$stage/package/deploy/pool-broker" "$stage/package/node_modules"
+  cp "$REPO/package.json" "$REPO/package-lock.json" "$stage/install/"
+  (cd "$stage/install" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund > npm.log 2>&1) ||
+    die "npm ci failed; see $stage/install/npm.log"
+
+  # Only the lockfile's closure of viem and ox, the broker's two dependencies.
+  node --input-type=module - "$stage/install" > "$stage/closure.txt" << 'NODE'
+const [root] = process.argv.slice(2)
+const { readFileSync } = await import('node:fs')
+const lock = JSON.parse(readFileSync(`${root}/package-lock.json`, 'utf8')).packages
+const seen = new Set()
+const stack = ['node_modules/viem', 'node_modules/ox']
+while (stack.length) {
+  const path = stack.pop()
+  if (seen.has(path)) continue
+  const entry = lock[path]
+  if (!entry || entry.dev) throw new Error(`unlocked dependency ${path}`)
+  seen.add(path)
+  for (const name of Object.keys({ ...entry.dependencies, ...entry.peerDependencies })) {
+    if (entry.peerDependenciesMeta?.[name]?.optional) continue
+    let base = path
+    while (!lock[`${base}/node_modules/${name}`] && base.includes('/node_modules/'))
+      base = base.slice(0, base.lastIndexOf('/node_modules/'))
+    const nested = `${base}/node_modules/${name}`
+    stack.push(lock[nested] ? nested : `node_modules/${name}`)
+  }
+}
+for (const path of [...seen].sort()) console.log(path)
+NODE
+  while read -r dir; do
+    mkdir -p "$stage/package/$(dirname "$dir")"
+    cp -R "$stage/install/$dir" "$stage/package/$dir"
+  done < "$stage/closure.txt"
+  cp "$REPO"/server/pool-funding/*.ts "$stage/package/server/pool-funding/"
+  cp "$REPO/deploy/pool-broker/handler.ts" "$stage/package/deploy/pool-broker/"
+  cp "$REPO/deploy/pool-broker/index.mjs" "$stage/package/index.mjs"
+  cp "$MANIFEST" "$stage/package/manifest.json"
+  printf '{"private":true,"type":"module"}\n' > "$stage/package/package.json"
+
+  # The package must load natively (type stripping, no tsx) before it is published.
+  local load="if (typeof (await import('./index.mjs')).handler !== 'function') process.exit(1)"
+  (cd "$stage/package" &&
+    node --disable-warning=ExperimentalWarning --input-type=module -e "$load") ||
+    die "the package does not load under node $(node --version)"
+
+  find "$stage/package" -exec touch -h -t 198001010000 {} +
+  rm -f "$ZIP.next"
+  (cd "$stage/package" &&
+    find . \( -type f -o -type l \) | LC_ALL=C sort | zip -X -q -@ "$ZIP.next")
+  [[ $(wc -c < "$ZIP.next") -le 47185920 ]] || die "package exceeds 45 MiB"
+  mv "$ZIP.next" "$ZIP"
+  printf '%s\n' "$key" > "$STATE/pool-broker.key"
+  rm -rf "$stage"
+  note "package built ($(wc -c < "$ZIP") bytes)"
+}
+
+# ---------------------------------------------------------------- terraform
+
+# Fails closed: only KMS's explicit NotFoundException proves the run's float alias absent.
+# Denied access, expired credentials, throttling or a lost answer refuse instead of creating.
+require_no_float_key() {
+  local alias=alias/$RUN_ID-pool-float out
+  if out=$(aws kms describe-key --key-id "$alias" --query KeyMetadata.KeyId --output text 2>&1)
+  then
+    die "a float key already exists outside state $KEY; recover that state, never a second key"
+  fi
+  grep -q '(NotFoundException)' <<< "$out" ||
+    die "could not prove $alias absent; refusing to create a float key: ${out:0:200}"
+}
+
+# Plans, refusing deletes, replaces and a second float key; with --plan, stops there.
+apply() {
+  local plan=$STATE/pool-broker.tfplan rc=0 changes
+  export TF_DATA_DIR=$STATE/pool-broker-tfdata TF_IN_AUTOMATION=1
+  terraform -chdir="$TF" init -input=false -reconfigure -lockfile=readonly \
+    -backend-config="$BACKEND" -backend-config="key=$KEY" \
+    > "$STATE/pool-broker-init.log" 2>&1 ||
+    die "terraform init failed; see $STATE/pool-broker-init.log"
+  terraform -chdir="$TF" plan -input=false -lock-timeout=120s -detailed-exitcode -out="$plan" \
+    -var-file="$VARS" -var package_path="$ZIP" > "$STATE/pool-broker-plan.log" 2>&1 || rc=$?
+  case $rc in
+    0)
+      note "broker infrastructure already matches"
+      ((PLAN_ONLY == 0)) || exit 0
+      ;;
+    2)
+      changes=$(terraform -chdir="$TF" show -json "$plan" | jq -r '.resource_changes[]
+        | select(.mode == "managed" and .change.actions != ["no-op"])
+        | "\(.change.actions | join("/")) \(.address)"')
+      printf '%s\n' "$changes" | sed 's/^/    /'
+      ! grep -q delete <<< "$changes" ||
+        die "the plan deletes or replaces resources; refusing. Review $STATE/pool-broker-plan.log"
+      if grep -qx 'create aws_kms_key.float' <<< "$changes"; then require_no_float_key; fi
+      if ((PLAN_ONLY)); then
+        note "plan only: $plan passed the guards and was not applied"
+        exit 0
+      fi
+      terraform -chdir="$TF" apply -input=false -lock-timeout=120s "$plan" \
+        > "$STATE/pool-broker-apply.log" 2>&1 ||
+        die "apply failed; see $STATE/pool-broker-apply.log"
+      ;;
+    *) die "terraform plan failed; see $STATE/pool-broker-plan.log" ;;
+  esac
+  terraform -chdir="$TF" output -json broker > "$STATE/pool-broker.json"
+  terraform -chdir="$TF" output -raw relay_env > "$STATE/pool-broker.env"
+}
+
+# ---------------------------------------------------------------- verification of real state
+
+absent() {
+  local out
+  if out=$("$@" 2>&1); then die "unexpected: $* succeeded"; fi
+  grep -q ResourceNotFoundException <<< "$out" || die "could not check: $*: ${out:0:200}"
+}
+
+decision() {
+  aws iam simulate-principal-policy --policy-source-arn "$ROLE" --action-names "$1" \
+    --resource-arns "$2" --context-entries \
+    ContextKeyName=aws:RequestedRegion,ContextKeyValues=eu-north-1,ContextKeyType=string \
+    ContextKeyName=aws:SecureTransport,ContextKeyValues=true,ContextKeyType=boolean \
+    --query 'EvaluationResults[0].EvalDecision' --output text
+}
+
+verify() {
+  local fn version qualified key table broker reply limit unreserved
+  fn=$(jq -er .function "$STATE/pool-broker.json")
+  version=$(jq -er .version "$STATE/pool-broker.json")
+  qualified=$(jq -er .qualified_arn "$STATE/pool-broker.json")
+  key=$(jq -er .float_key_arn "$STATE/pool-broker.json")
+  table=$(jq -er .journal "$STATE/pool-broker.json")
+  broker=$(jq -er .broker_role "$STATE/pool-broker.json")
+  ROLE=$(jq -er .instance_role "$STATE/pool-broker.json")
+  [[ $fn == "$RUN_ID-pool-broker" && $version =~ ^[1-9][0-9]*$ ]] || die "unexpected function"
+
+  # Function URLs attach to the unqualified function or an alias, never a numeric version.
+  # Checking the list covers both cases. An absent or malformed list is not proof.
+  aws lambda list-function-url-configs --function-name "$fn" --max-items 1 --output json |
+    jq -e '.FunctionUrlConfigs == [] and .NextToken == null' > /dev/null ||
+    die "could not prove the broker has no function URL"
+  absent aws lambda get-policy --function-name "$fn"
+  absent aws lambda get-policy --function-name "$fn" --qualifier "$version"
+  [[ $(aws lambda get-function-concurrency --function-name "$fn" \
+    --query ReservedConcurrentExecutions --output text) == None ]] ||
+    die "the broker has reserved concurrency; the account has none to reserve"
+  read -r limit unreserved < <(aws lambda get-account-settings --output text \
+    --query 'AccountLimit.[ConcurrentExecutions,UnreservedConcurrentExecutions]')
+  [[ $unreserved =~ ^[0-9]+$ ]] && ((unreserved >= MIN_UNRESERVED)) ||
+    die "the account has ${unreserved:-no} unreserved executions of ${limit:-?}"
+  note "account capacity: $unreserved unreserved of $limit concurrent executions"
+  [[ $(aws kms describe-key --key-id "$key" \
+    --query '[KeyMetadata.KeySpec,KeyMetadata.KeyUsage,KeyMetadata.Origin,KeyMetadata.KeyState]' \
+    --output text | tr -s '\t' ' ') == 'ECC_SECG_P256K1 SIGN_VERIFY AWS_KMS Enabled' ]] ||
+    die "the float key is not an enabled, KMS-held secp256k1 signing key"
+
+  [[ $(decision lambda:InvokeFunction "$qualified") == allowed ]] ||
+    die "the instance role cannot invoke the pinned version"
+  local denied=(
+    "lambda:InvokeFunction ${qualified%:*}"
+    "lambda:UpdateFunctionCode ${qualified%:*}"
+    "lambda:PublishVersion ${qualified%:*}"
+    "lambda:CreateFunctionUrlConfig ${qualified%:*}"
+    "kms:Sign $key"
+    "dynamodb:PutItem $(aws dynamodb describe-table --table-name "$table" \
+      --query Table.TableArn --output text)"
+    "iam:PassRole $broker"
+    "sts:AssumeRole $broker"
+  )
+  local entry
+  for entry in "${denied[@]}"; do
+    [[ $(decision "${entry% *}" "${entry#* }") == *Deny ]] ||
+      die "the instance role may ${entry% *}"
+  done
+
+  # Loads the package, reads the float key's public key and the journal; changes nothing.
+  aws lambda invoke --function-name "$fn" --qualifier "$version" \
+    --cli-binary-format raw-in-base64-out \
+    --payload "{\"requestId\":\"$PROBE_ID\",\"action\":\"status\"}" \
+    "$STATE/pool-broker-probe.json" > "$STATE/pool-broker-probe.log" ||
+    die "the probe invoke failed"
+  ! jq -e .FunctionError "$STATE/pool-broker-probe.log" > /dev/null ||
+    die "the broker failed; see its log group"
+  reply=$(jq -c '{requestId, outcome, stage}' "$STATE/pool-broker-probe.json")
+  [[ $reply == "{\"requestId\":\"$PROBE_ID\",\"outcome\":\"refused\",\"stage\":\"absent\"}" ]] ||
+    die "unexpected probe reply $reply"
+  note "verified $qualified: invoke-only instance role, isolated key and journal"
+}
+
+package
+apply
+verify

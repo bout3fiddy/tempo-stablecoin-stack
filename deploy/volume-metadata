@@ -1,0 +1,15 @@
+# AWS text output omits empty values when split on whitespace. Project a literal for both empty
+# strings and nulls. Refuse anything other than one exact four-column encrypted attachment record.
+volume_query='Volumes[0].[Encrypted,SnapshotId || `"unseeded"`,'
+volume_query+='Attachments[0].State,MultiAttachEnabled]'
+
+volume_metadata_ok() {
+  local mode=$1 record=$2 expected=${3:-} tab=$'\t'
+  local pattern="^(True|true)${tab}(unseeded|snap-[a-f0-9]+)${tab}attached${tab}(False|false)$"
+  [[ $record =~ $pattern ]] || return 1
+  case "$mode" in
+    live) return 0 ;;
+    restore) [[ $expected =~ ^snap-[a-f0-9]+$ && ${record#*"$tab"} == "$expected$tab"* ]] ;;
+    *) return 1 ;;
+  esac
+}

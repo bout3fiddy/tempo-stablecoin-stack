@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Runs only on the host. Never print CLI errors, temporary credentials or the IMDSv2 token.
+set +x
+set -euo pipefail
+umask 077
+exec >/dev/null 2>&1
+export PATH=/usr/local/bin:/usr/bin:/bin
+[[ $EUID == 0 && $(findmnt -nro FSTYPE --target /run) == tmpfs ]]
+[[ $DIAG_REGION =~ ^(us|eu|ap|sa|ca|me|af|il|mx)-[a-z]+-[0-9]+$ ]]
+[[ $DIAG_ACCOUNT =~ ^[0-9]{12}$ ]]
+[[ $DIAG_GROUP_ARN == "arn:aws:logs:$DIAG_REGION:$DIAG_ACCOUNT:log-group:/demousd/diagnostics" ]]
+role=demousd-diagnostic-writer-$DIAG_REGION
+[[ $DIAG_WRITER_ARN == "arn:aws:iam::$DIAG_ACCOUNT:role/$role" ]]
+
+# No proxy, redirect, v1 fallback, user config, shared profile, or env credentials.
+curl=(curl -q --noproxy '*' -fsS --max-time 3)
+imds=http://169.254.169.254/latest
+token=$("${curl[@]}" -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' "$imds/api/token")
+region=$(printf 'X-aws-ec2-metadata-token: %s\n' "$token" | \
+  "${curl[@]}" -H @- "$imds/meta-data/placement/region")
+[[ $region == "$DIAG_REGION" ]]
+unset token
+
+dir=/run/demousd-diagnostic-writer
+install -d -o 0 -g 24001 -m 0750 "$dir"
+tmp=$(mktemp "$dir/.session.XXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+env -i PATH="$PATH" HOME=/nonexistent AWS_EC2_METADATA_V1_DISABLED=true \
+  AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_MAX_ATTEMPTS=1 \
+  aws sts assume-role --region "$region" --role-arn "$DIAG_WRITER_ARN" \
+  --role-session-name demousd-collector --duration-seconds 900 --output json --no-cli-pager \
+  --cli-connect-timeout 3 --cli-read-timeout 5 > "$tmp"
+chgrp 24001 "$tmp"
+chmod 0440 "$tmp"
+mv -T "$tmp" "$dir/session"

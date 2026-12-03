@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Disposable local verification. No public port, signer files, live disk, or service entry point.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${RELEASE_ID:?set the built app tag}"
+[[ $RELEASE_ID =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$ ]]
+engine() { docker --host unix:///var/run/docker.sock "$@"; }
+net="demousd-schema-$$"; db=''
+engine network create --internal "$net" >/dev/null
+cleanup() {
+  if [[ -n $db ]]; then engine rm -fv "$db" >/dev/null; fi
+  engine network rm "$net" >/dev/null
+}
+trap cleanup EXIT
+# The real entry (with no secrets and no network) must reach the exact site gate. A missing
+# module, bad entrypoint or timeout is not a refusal pass. Do not print captured output.
+code=0
+message=$(engine run --rm --pull never --network none --log-driver none --read-only \
+  --tmpfs /tmp:size=64m -e RP_ID=wallet.example.test -e ORIGIN=http://wallet.example.test \
+  "demousd-app:$RELEASE_ID" 2>&1) || code=$?
+[[ $code == 1 && $message == 'Startup refused: site' ]]
+code=0
+message=$(engine run --rm --pull never --network none --log-driver none --read-only \
+  --tmpfs /tmp:size=64m --user 65534:65534 -e RP_ID=wallet.example.test \
+  -e ORIGIN=http://wallet.example.test --entrypoint timeout "demousd-app:$RELEASE_ID" \
+  150 node --import tsx deploy/runtime/recover.ts sheet 2>&1) || code=$?
+[[ $code == 1 && $message == 'Recovery refused: site' ]]
+db=$(engine run -d --network "$net" --network-alias db --log-driver none --pull never \
+  --tmpfs /var/lib/postgresql:rw,size=256m --memory 384m --pids-limit 96 \
+  -e POSTGRES_DB=packaging_test -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18.7-trixie)
+for ((i=0; i<60; i++)); do
+  if engine exec "$db" pg_isready -qh 127.0.0.1; then break; fi
+  sleep 1
+done
+files=()
+for f in sql.test.ts proof.sql movements.sql; do
+  files+=(-v "$PWD/deploy/$f:/app/deploy/$f:ro")
+done
+engine run --rm --network "$net" --pull never --log-driver none \
+  --user node --read-only --tmpfs /tmp:size=64m --memory 768m --cap-drop ALL \
+  --security-opt no-new-privileges -e DEMOUSD_DISPOSABLE_PG=1 "${files[@]}" \
+  --entrypoint timeout "demousd-app:$RELEASE_ID" 90 node --import tsx --test deploy/sql.test.ts
+# Stream only this synthetic, isolated DB into a second DB; compare the actual restore SQL
+# as the restricted reader. Losing a derived object must be a refusal, not a matching base cut.
+sql() { engine exec -i "$db" psql -U postgres -XqAt -v ON_ERROR_STOP=1 -d "$1"; }
+source_cut=$(sql packaging_test < deploy/report-cut.sql | sha256sum)
+engine exec "$db" createdb -U postgres restored_test
+engine exec "$db" pg_dump -U postgres --no-comments packaging_test | sql restored_test >/dev/null
+restored=$(sql restored_test < deploy/report-cut.sql | sha256sum)
+[[ $source_cut == "$restored" ]]
+sql restored_test <<'SQL'
+SELECT format('DROP VIEW %I.funded_obligations','report_' || md5('ledger')) \gexec
+SQL
+if sql restored_test < deploy/report-cut.sql >/dev/null 2>&1; then exit 1; fi
+printf '%s\n' 'Disposable PG upgrade, ACL, runtime and restore checks passed; fixtures only.'

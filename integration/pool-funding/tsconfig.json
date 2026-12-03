@@ -1,0 +1,4 @@
+{
+  "extends": "../../tsconfig.json",
+  "include": ["*.ts", "../../deploy/pool-broker/*.ts", "../../web/env.d.ts"]
+}

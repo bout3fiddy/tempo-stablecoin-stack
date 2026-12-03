@@ -1,0 +1,292 @@
+#!/usr/bin/env bash
+# Fixed project, local engine, explicit public configuration. Never print interpolated config.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Pre-manifest first run. Loading compose.yaml would interpolate
+# the app's manifest digest, browser projection and sponsor policy, none of which exists before
+# the seed, so fixed verbs use this isolated view. infra/container/lint.py fixes Dockerfile to the
+# two reviewed app stages; deploy/test-first-run-package requires the operator image recipe below
+# to equal its reviewed steps exactly after the same normalization. Stage entry, deadline and
+# identity mirror deploy/first-run; the test checks them, and the db, limits, networks and
+# secrets against compose.yaml.
+first_run_view() {
+  cat <<'YAML'
+name: demousd
+x-limits: &limits
+  restart: unless-stopped
+  pids_limit: 128
+  security_opt:
+    - 'no-new-privileges:true'
+  ulimits:
+    core: 0
+  # Never retain process output. Optional diagnostics use a separate app-only socket.
+  logging:
+    driver: none
+x-first-run: &first-run
+  profiles: [first-run]
+  restart: 'no'
+  image: demousd-first-run:${FIRST_RUN_ID:?set unique reviewed first-run build tag}
+  pull_policy: never
+  init: true
+  read_only: true
+  pids_limit: 128
+  security_opt:
+    - 'no-new-privileges:true'
+  ulimits:
+    core: 0
+  logging:
+    driver: none
+  cpus: 1.5
+  mem_limit: 768m
+  tmpfs:
+    - /tmp:size=64m,noexec,nosuid,nodev
+  cap_drop: [ALL]
+  environment:
+    RP_ID: ${RP_ID:?set public RP hostname}
+    ORIGIN: ${ORIGIN:?set exact HTTPS origin}
+    SEED_SPONSOR: ${SEED_SPONSOR:?set independently confirmed sponsor address}
+    FIRST_RUN_CONFIG_SHA256: ${FIRST_RUN_CONFIG_SHA256:?set trusted preseed-config.json digest}
+    FIRST_RUN_PREFLIGHT_SHA256: ${FIRST_RUN_PREFLIGHT_SHA256:?set trusted preflight.json digest}
+  networks:
+    edge: { gw_priority: 1 }
+    ledger: {}
+  volumes:
+    - type: bind
+      source: /etc/demousd/first-run
+      target: /run/first-run
+      read_only: true
+      bind: { create_host_path: false }
+services:
+  first-run-image:
+    profiles: [first-run-build]
+    image: demousd-first-run:${FIRST_RUN_ID:?set unique reviewed first-run build tag}
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM node:24.14.0-bookworm-slim AS source
+        WORKDIR /app
+        COPY package*.json ./
+        RUN npm ci --no-audit --no-fund
+        COPY . .
+
+        FROM node:24.14.0-bookworm-slim
+        WORKDIR /app
+        COPY --from=source /app/node_modules ./node_modules
+        COPY --from=source /app/package.json /app/tsconfig.json ./
+        COPY --from=source /app/web ./web
+        COPY --from=source /app/server ./server
+        COPY --from=source /app/shared ./shared
+        COPY --from=source /app/db ./db
+        COPY --from=source /app/chain ./chain
+        COPY --from=source /app/deploy ./deploy
+        # The actual entry loads its whole import graph, then refuses before reading any input.
+        RUN --network=none test "$$(node --import tsx deploy/runtime/first-run.ts 2>&1)" = \
+          'First run refused: arguments' && command -v timeout >/dev/null
+        ENV NODE_ENV=production npm_config_offline=true npm_config_cache=/tmp/npm
+        ENTRYPOINT ["node", "--import", "tsx", "deploy/runtime/first-run.ts"]
+    # Build only; `npm ci` uses the default build network. Without a stage the entry refuses.
+    network_mode: none
+    restart: 'no'
+    read_only: true
+    cap_drop: [ALL]
+    logging:
+      driver: none
+  first-run-prepare:
+    <<: *first-run
+    user: '0:0'
+    entrypoint: [timeout, '150', node, --import, tsx, deploy/runtime/first-run.ts, prepare]
+    secrets: [migrator]
+  first-run-issue:
+    <<: *first-run
+    user: '1000:1000'
+    entrypoint: [timeout, '600', node, --import, tsx, deploy/runtime/first-run.ts, issue]
+    secrets: [service, issuer]
+  first-run-complete:
+    <<: *first-run
+    user: '0:0'
+    # deploy/load-secrets makes service 1000:999 and migrator 0:999, mode 0440: read by group.
+    group_add: ['999']
+    entrypoint: [timeout, '150', node, --import, tsx, deploy/runtime/first-run.ts, complete]
+    secrets: [service, migrator]
+  # Investigation only: the stored issuer attempt's public fields as the service login, in a
+  # read-only transaction. No chain network, signer or signed bytes; any failure is one line.
+  # `seed` is server/main/first-run.ts storedAttempt's predicate for the seed issuance.
+  first-run-attempt:
+    <<: *first-run
+    user: '1000:1000'
+    networks:
+      ledger: {}
+    secrets: [service]
+    entrypoint:
+      - timeout
+      - '60'
+      - node
+      - --import
+      - tsx
+      - --input-type=module
+      - -e
+      - |
+        let client
+        try {
+          const { default: pg } = await import('pg')
+          const { databaseConfig } = await import('./deploy/runtime/config.ts')
+          client = new pg.Client(databaseConfig('service'))
+          client.on('error', () => {})
+          await client.connect()
+          await client.query('BEGIN READ ONLY')
+          const { rows } = await client.query(
+            'SELECT a.network_hash::text AS hash, a.sender::text AS sender,' +
+              ' a.nonce_key::text AS lane, a.nonce::text AS nonce,' +
+              ' extract(epoch FROM a.expires_at)::bigint::text AS valid_before,' +
+              ' a.state, a.closed_at IS NOT NULL AS closed,' +
+              " (i.attempt_id IS NOT NULL AND o.kind = 'corporate_deposit'" +
+              " AND o.request_key = 'corporate-seed-001') IS TRUE AS seed" +
+              ' FROM signed_attempts a LEFT JOIN operations o ON o.id = a.operation_id' +
+              ' LEFT JOIN issuance_attempts i ON i.attempt_id = a.id ORDER BY a.id LIMIT 3',
+          )
+          await client.query('ROLLBACK')
+          for (const row of rows) console.log(JSON.stringify(row))
+          console.log('First run stored attempts: ' + rows.length)
+        } catch {
+          console.error('First run attempt read refused')
+          process.exitCode = 1
+        } finally {
+          await client?.end().catch(() => {})
+        }
+  db:
+    <<: *limits
+    image: postgres:18.7-trixie
+    cpus: 1.5
+    mem_limit: 1g
+    shm_size: 128m
+    stop_grace_period: 60s
+    environment:
+      POSTGRES_DB: demousd
+      POSTGRES_PASSWORD_FILE: /run/secrets/bootstrap
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=peer
+    command:
+      - postgres
+      - -c
+      - log_min_error_statement=panic
+      - -c
+      - log_error_verbosity=terse
+    secrets: [bootstrap, migrator, service]
+    networks: [ledger]
+    volumes:
+      - ./deploy/init.sql:/docker-entrypoint-initdb.d/10-demousd.sql:ro
+      - type: bind
+        source: /srv/demousd/postgres
+        target: /var/lib/postgresql
+        bind: { create_host_path: false }
+    healthcheck:
+      test: [CMD, pg_isready, -q, -h, 127.0.0.1, -d, demousd, -U, postgres]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+networks:
+  edge: {}
+  ledger: { internal: true }
+secrets:
+  issuer: { file: /run/demousd/issuer }
+  bootstrap: { file: /run/demousd/bootstrap }
+  migrator: { file: /run/demousd/migrator }
+  service: { file: /run/demousd/service }
+YAML
+}
+
+first_run_refuse() {
+  echo "First run wrapper refused: $1" >&2
+  exit 1
+}
+
+# deploy/bootstrap's volume identity check without release.env. The root-managed public host
+# settings name the expected EBS volume, exactly as for the Docker daemon's boot guard.
+first_run_volume() {
+  /usr/bin/env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    bash -c 'set -a && . /etc/demousd/host.env && set +a && exec bash deploy/volume live' ||
+    first_run_refuse volume
+}
+
+# deploy/bootstrap's runtime file check for the view's secrets: regular files, never symlinks.
+first_run_secrets() {
+  local name
+  for name in bootstrap migrator service issuer; do
+    [[ -f /run/demousd/$name && ! -L /run/demousd/$name ]] || first_run_refuse secrets
+  done
+}
+
+# One engine command per verb (`initialize` first checks every precondition it can, so a failure
+# never strands an empty data directory). The caller decides each next step; nothing loops or
+# retries. `initialize` is the only path that may create the data directory, and `database`
+# starts only an existing cluster, so a missing cluster is never silently reinitialized.
+first_run() {
+  local engine=(/usr/bin/env -i HOME=/root
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    docker --host unix:///var/run/docker.sock)
+  local start=(up --detach --no-build --pull never --no-recreate --wait --wait-timeout 90 db)
+  local verbs='config|build|initialize|database|prepare|issue|complete|attempt|phases|stop'
+  local status=0
+  case "$*" in
+    config | build | initialize | database | prepare | issue | complete | attempt | phases) ;;
+    stop) ;;
+    *)
+      echo "Usage: deploy/compose --first-run $verbs" >&2
+      exit 64
+      ;;
+  esac
+  [[ $EUID == 0 ]] || first_run_refuse root
+
+  # Running one-off containers of this project, including a phase whose Compose client ended.
+  if [[ $1 == phases ]]; then
+    exec "${engine[@]}" ps --filter label=com.docker.compose.project=demousd \
+      --filter label=com.docker.compose.oneoff=True --format '{{.Names}} {{.Status}}'
+  fi
+
+  # Public template only: values are interpolated by Compose from the root-controlled env file.
+  first_run_file=$(mktemp /tmp/demousd-first-run.XXXXXXXX)
+  trap 'rm -f -- "$first_run_file"' EXIT
+  first_run_view > "$first_run_file"
+  local view=("${engine[@]}" compose --env-file /etc/demousd/first-run.env -f "$first_run_file"
+    --project-directory "$PWD" -p demousd)
+  source deploy/pg-directory
+  case $1 in
+    config) set -- config --quiet ;;
+    build) set -- --profile first-run-build build first-run-image ;;
+    initialize)
+      first_run_volume
+      first_run_secrets
+      "${view[@]}" config --quiet || exit "$?"
+      "${engine[@]}" image inspect postgres:18.7-trixie > /dev/null 2>&1 ||
+        first_run_refuse 'database image'
+      pg_create_parent /srv/demousd/postgres || first_run_refuse 'data directory'
+      set -- "${start[@]}"
+      ;;
+    database)
+      first_run_volume
+      first_run_secrets
+      pg_existing /srv/demousd/postgres || first_run_refuse 'existing cluster'
+      set -- "${start[@]}"
+      ;;
+    prepare | issue | complete | attempt)
+      set -- --profile first-run run --rm -T --no-deps --pull never "first-run-$1"
+      ;;
+    stop) set -- stop db ;;
+  esac
+  "${view[@]}" "$@" || status=$?
+  exit "$status"
+}
+
+if [[ ${1:-} == --first-run ]]; then
+  shift
+  first_run "$@"
+fi
+
+# Shell variables take precedence over --env-file. Inherit neither release values nor CLI overrides.
+args=(--env-file /etc/demousd/release.env -f compose.yaml -p demousd)
+if [[ ${1:-} == --diagnostics ]]; then
+  args+=(-f deploy/observability/compose.yaml)
+  shift
+fi
+exec /usr/bin/env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+  docker --host unix:///var/run/docker.sock compose "${args[@]}" "$@"

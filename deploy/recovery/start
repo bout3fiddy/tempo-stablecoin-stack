@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# deploy.sh on the dedicated recovery host only: bash /opt/demousd/deploy/recovery/start.
+# Write the wallet_recovery.env map plus RECOVERY_BUILD_ID, RECOVERY_PRIVATE_IP and the
+# independently pinned RECOVERY_EXPECTED_SIGNER to /etc/demousd-recovery/runtime.env.
+# Before this step, install Docker/Compose, build the dedicated image, pull the pinned Caddy,
+# and stage the verified RDS CA and mTLS files. Generate leaf keys on their consuming hosts;
+# only CSRs, signed certificates and public pins may transit deploy.sh's SSM command payloads.
+# The RDS master stays operator-only. Provision recovery_service LOGIN with rds_iam and only
+# recovery schema privileges. Use a fresh IAM auth token per new PG connection, validating the
+# RDS CA AND hostname. Never store a master secret, database URL with password or AWS access key.
+# Dockerfile.recovery: server/recovery-runtime/main.ts. Unix socket only; GET /readyz returns 204
+# only with a valid signer pin, authenticated DB and matching strongly consistent external fence.
+# Only the operator initializes recovery.fence (singleton=true, db_id, generation, revision).
+# Serve no mutation until ready. Serialize, advance the external CAS before committing protected
+# state and persist its successor in the same PG transaction. Never heal mismatches at startup.
+# Nonempty RECOVERY_TEST_RECIPIENT means a restricted test, never arbitrary-recipient delivery.
+# bash start status (after a failed readiness check): fixed-vocabulary container states only.
+set -euo pipefail
+[[ $EUID == 0 && ($# == 0 || ($# == 1 && ($1 == inspect || $1 == status))) ]]
+cd "$(dirname "$0")"
+root=/etc/demousd-recovery
+[[ -f $root/runtime.env && -s $root/rds-ca.pem ]]
+swap_devices=$(swapon --noheadings --show)
+[[ -z $swap_devices ]] || { echo 'Recovery requires a host with swap off.' >&2; exit 1; }
+
+# Compose does not watch bind mounts (including the Caddyfile after a source directory swap).
+# Refresh only the consumer whose contents changed; never fingerprint a private key.
+backend_sha=$(sha256sum backend.Caddyfile "$root/backend-tls/backend.crt" \
+  "$root/backend-tls/edge-ca.pem" | sha256sum | cut -d' ' -f1)
+ca_sha=$(sha256sum "$root/rds-ca.pem" | cut -d' ' -f1)
+[[ $(sed -n 's/^RECOVERY_RDS_CA_SHA256=//p' "$root/runtime.env") == "$ca_sha" ]] ||
+  { echo 'Unexpected RDS trust bundle.' >&2; exit 1; }
+runtime_sha=$(sha256sum "$root/runtime.env" compose.yaml "$root/bridge-identity/recovery.crt" \
+  "$root/bridge-identity/peer-ca.pem" | sha256sum | cut -d' ' -f1)
+if [[ ${1:-} == inspect ]]; then
+  # Read-only, and deploy.sh merges stderr into this answer: print only current or change.
+  # Compare the actual running pair before touching either one. An existing route must close
+  # across a change of authority, recipient scope, private address, CA or backend identity.
+  label='{{if .State.Running}}{{index .Config.Labels "demousd.runtime-sha"}}{{end}}'
+  backend='{{if .State.Running}}{{index .Config.Labels "demousd.backend-config-sha"}}{{end}}'
+  authority_live=$(docker inspect -f "$label" demousd-recovery-authority-1 2>/dev/null || :)
+  backend_live=$(docker inspect -f "$backend" demousd-recovery-private-proxy-1 2>/dev/null || :)
+  if [[ $authority_live == "$runtime_sha" && $backend_live == "$backend_sha" ]]; then
+    echo current
+  else
+    echo change
+  fi
+  exit 0
+fi
+
+compose=(env -i HOME=/root PATH="$PATH"
+  RECOVERY_RUNTIME_SHA="$runtime_sha" RECOVERY_BACKEND_SHA="$backend_sha"
+  docker --host unix:///var/run/docker.sock compose --env-file "$root/runtime.env" -f compose.yaml)
+
+if [[ ${1:-} == status ]]; then
+  # Print only Docker states, numbers and fixed names, never logs, exception text, environment
+  # values or file contents. Authority exit codes are the stages of
+  # server/recovery-runtime/stage.ts; keep both tables identical.
+  stages=([20]=process [21]=deployment [22]=journal [23]=commit-boundary [24]=external-fence
+    [25]=signer [26]=repair [27]=service [28]=socket [29]=ledger-leaf [30]=repair-assets
+    [31]=repair-database [32]=repair-invariant [33]=bridge-identity [34]=bridge-connect
+    [35]=bridge-tls [36]=bridge-response [37]=bridge-refused
+    [38]=commit-boundary-token [39]=commit-boundary-network [40]=commit-boundary-timeout
+    [41]=commit-boundary-tls [42]=commit-boundary-authentication
+    [43]=commit-boundary-database [44]=commit-boundary-connect [45]=commit-boundary-session
+    [46]=commit-boundary-target [47]=commit-boundary-hook-sql
+    [48]=commit-boundary-hook-refused [49]=commit-boundary-hook-other
+    [50]=commit-boundary-disconnected [51]=commit-boundary-commit
+    [52]=commit-boundary-unwitnessed [53]=commit-boundary-busy)
+  form='{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}} {{.State.OOMKilled}}'
+  shape='^([a-z]{1,16}) ([0-9]{1,3}) ([0-9]{1,6}) (true|false)$'
+  proxy=absent
+  for service in authority private-proxy; do
+    state=$(docker inspect -f "$form" "demousd-recovery-$service-1" 2>/dev/null) || state=''
+    if [[ ! $state =~ $shape ]]; then
+      echo "$service state=absent"
+      continue
+    fi
+    status=${BASH_REMATCH[1]} code=${BASH_REMATCH[2]}
+    line="$service state=$status exit=$code restarts=${BASH_REMATCH[3]} oom=${BASH_REMATCH[4]}"
+    if [[ $service == authority && $code != 0 ]]; then
+      line+=" stage=${stages[$code]:-entrypoint-or-runtime}"
+    fi
+    if [[ $service == private-proxy ]]; then proxy=$status; fi
+    echo "$line"
+  done
+  if [[ -S /run/demousd-recovery/http.sock ]]; then echo 'socket present'; else
+    echo 'socket absent'
+  fi
+  [[ $proxy != running ]] || exit 0
+
+  # Caddy writes nothing to a log here, and it exits 1 both when its binary cannot start and
+  # when its configuration or TLS files do not load. Separate those with throwaway containers
+  # under the service's own settings and mounts; no port is published and output is dropped.
+  probe() { timeout 60 "${compose[@]}" run --rm --no-deps -T private-proxy "$@" >/dev/null 2>&1; }
+  if ! probe true; then check=create-failed
+  elif ! probe caddy version; then check=exec-refused
+  elif probe caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile; then
+    check=config-valid
+  else
+    check=config-invalid
+  fi
+  echo "private-proxy check=$check"
+  exit 0
+fi
+
+# /run disappears on reboot. tmpfiles runs before Docker restarts existing containers.
+printf '%s\n' 'd /run/demousd-recovery 0750 1000 1000 -' > /etc/tmpfiles.d/demousd-recovery.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/demousd-recovery.conf
+
+# IMDS credentials are for the host-network authority. Refuse forwarding from bridged containers.
+iptables -w 5 -C DOCKER-USER -d 169.254.169.254/32 -j REJECT 2>/dev/null ||
+  iptables -w 5 -I DOCKER-USER 1 -d 169.254.169.254/32 -j REJECT
+"${compose[@]}" up -d --no-build --pull never

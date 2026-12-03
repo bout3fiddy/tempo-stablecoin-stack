@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+# Operator-invoked one-shot initialization of a fresh ledger.
+# No arguments, env-file sourcing, xtrace, listener, sponsor key, admin credential or marker.
+# Owner phases run as root with the migrator credential; signing runs as UID 1000 without it.
+# Exit 2 from `issue` means pending: committed work is durable; rerun this script unchanged.
+# Exit 1 is a refusal (including issuer reconciliation): investigate; never recreate the volume.
+# Exit 124 (phase deadline), 128+n (signal) or any other status: outcome unknown, as for a crash.
+# Never recreate the volume; preserve its bytes and investigate before an unchanged rerun.
+test "$#" -eq 0
+timeout 150 node --import tsx deploy/runtime/first-run.ts prepare
+timeout 600 setpriv --reuid=node --regid=node --clear-groups --no-new-privs \
+  node --import tsx deploy/runtime/first-run.ts issue
+timeout 150 node --import tsx deploy/runtime/first-run.ts complete

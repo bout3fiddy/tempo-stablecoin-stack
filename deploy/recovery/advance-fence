@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Authority-only CAS: bash deploy/recovery/advance-fence <committed PostgreSQL revision>.
+# Invoke inside a serialized recovery transaction BEFORE committing protected state, signing or
+# sending mail. The image needs aws, jq and bash (or use the same CAS via the SDK). Persist
+# expected + 1 in that transaction. Never choose expected from DynamoDB.
+# A timeout is ambiguous. Do not retry with a newer number: rollback, withhold all side effects
+# and reconcile against the committed DB. An old snapshot or DB clone cannot reset the cursor.
+# On restore, stop and drain the old writer; provisioning must reconcile state and conditionally
+# rebind db_id to the new RDS resource ID without rewinding revision before starting a new writer.
+set -euo pipefail
+[[ $# == 1 && $1 =~ ^(0|[1-9][0-9]{0,14})$ ]] || { echo 'Invalid DB revision' >&2; exit 2; }
+[[ ${AWS_REGION:?} == eu-north-1 && ${RECOVERY_DB_RESOURCE_ID:?} =~ ^db-[A-Z0-9]+$ ]]
+: "${RECOVERY_FENCE_TABLE:?}"
+[[ ${RECOVERY_GENERATION:?} =~ ^[1-9][0-9]{0,14}$ ]]
+export AWS_PAGER='' AWS_MAX_ATTEMPTS=1
+
+values=$(jq -nc --arg rev "$1" --arg db "$RECOVERY_DB_RESOURCE_ID" \
+  --arg gen "$RECOVERY_GENERATION" \
+  '{":expected":{N:$rev},":step":{N:"1"},":db":{S:$db},":gen":{N:$gen}}')
+aws --region "$AWS_REGION" --cli-connect-timeout 3 --cli-read-timeout 5 dynamodb update-item \
+  --table-name "$RECOVERY_FENCE_TABLE" --key '{"scope":{"S":"wallet-recovery"}}' \
+  --condition-expression '#db = :db AND #gen = :gen AND #rev = :expected' \
+  --update-expression 'SET #rev = #rev + :step' --expression-attribute-values "$values" \
+  --expression-attribute-names '{"#db":"db_id","#rev":"revision","#gen":"generation"}' \
+  --return-values NONE >/dev/null

@@ -1,0 +1,13 @@
+{
+  "name": "demousd-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build .",
+    "typecheck": "tsc -p tsconfig.json",
+    "test:wallet": "node --import tsx --test \"**/*.test.ts\"",
+    "preview": "vite --config preview/vite.config.ts",
+    "test:ui": "playwright test -c tests/ui/playwright.config.ts",
+    "preview:lan": "PREVIEW_LAN=1 vite --config preview/vite.config.ts"
+  }
+}

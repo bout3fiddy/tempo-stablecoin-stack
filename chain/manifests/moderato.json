@@ -1,0 +1,1525 @@
+{
+  "blockNumber": "44921264",
+  "blockHash": "0x4f9c951df5650c4b03a302bb30fe744ce6dda2bff27540e067154737b9a32eb5",
+  "lpPlannerId": "moderato:42431:tip-1035:fee-manager-mint-only:v1",
+  "lpCapability": {
+    "lpPlannerId": "moderato:42431:tip-1035:fee-manager-mint-only:v1",
+    "chainId": 42431,
+    "addressRegistry": "0xfdc0000000000000000000000000000000000000",
+    "feeManager": "0xfeec000000000000000000000000000000000000",
+    "implicitlyApproved": true,
+    "controlAddress": "0x0000000000000000000000000000000000000001",
+    "controlApproved": false,
+    "codeHash": "0x309b8896ee4c1ff7ec1966155373dee42663b6b40c3fedc70ba501684848d2a3",
+    "minLiquidity": "1000",
+    "token": "0x20C00000000000000000000052022F946A971C46",
+    "validatorToken": "0x20C0000000000000000000000000000000000000",
+    "poolId": "0x8d3d7647d386e4132024a4f0f4232b900fee6627ca0b0b9e2a65f1a0f06798b0"
+  },
+  "liquidityHash": "0x8fbd98a90453d58d44edd55c8aea5a445fe4c50969527a0d61c0ebbd1ed8363f",
+  "liquidityMint": {
+    "to": "0x8B56842662A9Dbc7B49bEEd7796169DDe81096c2",
+    "userToken": "0x20C00000000000000000000052022F946A971C46",
+    "validatorToken": "0x20C0000000000000000000000000000000000000",
+    "sender": "0x8B56842662A9Dbc7B49bEEd7796169DDe81096c2",
+    "amountValidatorToken": "25000000",
+    "liquidity": "12499000"
+  },
+  "liquidityAtReceipt": {
+    "blockNumber": "44920589",
+    "blockHash": "0xe34a7170d04bedde108afacf01b4cf8ef50cf5c392a15ecefb45b0030768a5e9",
+    "ammAllowance": "0",
+    "poolId": "0x8d3d7647d386e4132024a4f0f4232b900fee6627ca0b0b9e2a65f1a0f06798b0",
+    "reserveUserToken": "0",
+    "reserveValidatorToken": "25000000",
+    "lpShares": "12499000",
+    "lpSupply": "12500000"
+  },
+  "ready": true,
+  "reasons": [],
+  "token": "0x20C00000000000000000000052022F946A971C46",
+  "controller": "0x3B77CFEaEb8A35269FB60B4f2aB9e8b0E3027b9B",
+  "startBlock": "44920385",
+  "chainId": 42431,
+  "factoryHash": "0xe4797fa8f73b3e6922ef8c4a2cf52c42756de44f9afd4ddd9ee4c78c6cabb653",
+  "controllerHash": "0x61bffecc4e87f58c660e4b570c5c0827768edc453438464322811640be5a5766",
+  "roles": {
+    "issuers": [
+      "0x3B77CFEaEb8A35269FB60B4f2aB9e8b0E3027b9B"
+    ],
+    "admins": [
+      "0x2dc25c41568b8E96d3C8fF9C36D135786058F2Fe"
+    ],
+    "privilegedBurners": [],
+    "issuerAdminRole": "0x0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "issuerRole": "0x114e74f6ea3bd819998f78687bfcb11b140da08e9b7d222fa9c1f1ba1f2aa122",
+  "mintCallers": {
+    "controllerMint": "0xd8216C8d03b6b119680a4EA68389Dc0F4Bd3dA47",
+    "nativeMintWithMemo": "0x3B77CFEaEb8A35269FB60B4f2aB9e8b0E3027b9B"
+  },
+  "creationBytecodeKeccak256": "0x1383380b974d66f89e1e12dac3ff3c47aa40ff75ccc0e4c00e1b48e3acac6858",
+  "feeRoute": {
+    "validator": "0x0674E7CeAcA07d4c2aCdd2c910c2EC1fB318B1f2",
+    "validatorToken": "0x20C0000000000000000000000000000000000000"
+  },
+  "state": {
+    "boundToken": "0x20C00000000000000000000052022F946A971C46",
+    "admin": "0x2dc25c41568b8E96d3C8fF9C36D135786058F2Fe",
+    "issuer": "0xd8216C8d03b6b119680a4EA68389Dc0F4Bd3dA47",
+    "callLimit": "100000000",
+    "supplyLimit": "10000000000",
+    "decimals": 6,
+    "currency": "USD",
+    "quote": "0x20C0000000000000000000000000000000000000",
+    "supply": "20000000",
+    "cap": "10000000000",
+    "paused": false
+  },
+  "position": {
+    "poolId": "0x8d3d7647d386e4132024a4f0f4232b900fee6627ca0b0b9e2a65f1a0f06798b0",
+    "reserveUserToken": "0",
+    "reserveValidatorToken": "25000000",
+    "lpShares": "12499000",
+    "lpSupply": "12500000",
+    "treasuryBalance": "999974999374",
+    "issuerGas": "999999999365",
+    "sponsorBalance": "20000000",
+    "ammAllowance": "0"
+  },
+  "schemaVersion": 1,
+  "explorerBase": "https://explore.testnet.tempo.xyz",
+  "decimals": 6,
+  "pins": {
+    "vyper": "0.4.3",
+    "viem": "2.58.0"
+  },
+  "deployer": "0x9DC0DbE4592f1e774f502c789d0725F0a9Bd948E",
+  "sponsor": "0x2B50F5ACBc958dc8D4637Ff57cBB15e000125D97",
+  "treasury": "0x8B56842662A9Dbc7B49bEEd7796169DDe81096c2",
+  "abi": {
+    "controller": [
+      {
+        "name": "Minted",
+        "inputs": [
+          {
+            "name": "ref",
+            "type": "bytes32",
+            "indexed": true
+          },
+          {
+            "name": "account",
+            "type": "address",
+            "indexed": true
+          },
+          {
+            "name": "units",
+            "type": "uint256",
+            "indexed": false
+          }
+        ],
+        "anonymous": false,
+        "type": "event"
+      },
+      {
+        "name": "Redeemed",
+        "inputs": [
+          {
+            "name": "ref",
+            "type": "bytes32",
+            "indexed": true
+          },
+          {
+            "name": "account",
+            "type": "address",
+            "indexed": true
+          },
+          {
+            "name": "units",
+            "type": "uint256",
+            "indexed": false
+          }
+        ],
+        "anonymous": false,
+        "type": "event"
+      },
+      {
+        "name": "IssuerChanged",
+        "inputs": [
+          {
+            "name": "previous",
+            "type": "address",
+            "indexed": true
+          },
+          {
+            "name": "current",
+            "type": "address",
+            "indexed": true
+          }
+        ],
+        "anonymous": false,
+        "type": "event"
+      },
+      {
+        "stateMutability": "nonpayable",
+        "type": "function",
+        "name": "setIssuer",
+        "inputs": [
+          {
+            "name": "next_issuer",
+            "type": "address"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "stateMutability": "nonpayable",
+        "type": "function",
+        "name": "mint",
+        "inputs": [
+          {
+            "name": "ref",
+            "type": "bytes32"
+          },
+          {
+            "name": "recipient",
+            "type": "address"
+          },
+          {
+            "name": "units",
+            "type": "uint256"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "stateMutability": "nonpayable",
+        "type": "function",
+        "name": "redeem",
+        "inputs": [
+          {
+            "name": "ref",
+            "type": "bytes32"
+          },
+          {
+            "name": "units",
+            "type": "uint256"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "stateMutability": "view",
+        "type": "function",
+        "name": "CALL_CAP",
+        "inputs": [],
+        "outputs": [
+          {
+            "name": "",
+            "type": "uint256"
+          }
+        ]
+      },
+      {
+        "stateMutability": "view",
+        "type": "function",
+        "name": "SUPPLY_CAP",
+        "inputs": [],
+        "outputs": [
+          {
+            "name": "",
+            "type": "uint256"
+          }
+        ]
+      },
+      {
+        "stateMutability": "view",
+        "type": "function",
+        "name": "token",
+        "inputs": [],
+        "outputs": [
+          {
+            "name": "",
+            "type": "address"
+          }
+        ]
+      },
+      {
+        "stateMutability": "view",
+        "type": "function",
+        "name": "admin",
+        "inputs": [],
+        "outputs": [
+          {
+            "name": "",
+            "type": "address"
+          }
+        ]
+      },
+      {
+        "stateMutability": "view",
+        "type": "function",
+        "name": "issuer",
+        "inputs": [],
+        "outputs": [
+          {
+            "name": "",
+            "type": "address"
+          }
+        ]
+      },
+      {
+        "stateMutability": "view",
+        "type": "function",
+        "name": "minted",
+        "inputs": [
+          {
+            "name": "arg0",
+            "type": "bytes32"
+          }
+        ],
+        "outputs": [
+          {
+            "name": "",
+            "type": "bool"
+          }
+        ]
+      },
+      {
+        "stateMutability": "view",
+        "type": "function",
+        "name": "redeemed",
+        "inputs": [
+          {
+            "name": "arg0",
+            "type": "address"
+          },
+          {
+            "name": "arg1",
+            "type": "bytes32"
+          }
+        ],
+        "outputs": [
+          {
+            "name": "",
+            "type": "bool"
+          }
+        ]
+      },
+      {
+        "stateMutability": "nonpayable",
+        "type": "constructor",
+        "inputs": [
+          {
+            "name": "token_",
+            "type": "address"
+          },
+          {
+            "name": "admin_",
+            "type": "address"
+          },
+          {
+            "name": "issuer_",
+            "type": "address"
+          }
+        ],
+        "outputs": []
+      }
+    ],
+    "token": [
+      {
+        "name": "name",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "symbol",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "decimals",
+        "type": "function",
+        "stateMutability": "pure",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "uint8"
+          }
+        ]
+      },
+      {
+        "name": "totalSupply",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "uint256"
+          }
+        ]
+      },
+      {
+        "name": "quoteToken",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "address"
+          }
+        ]
+      },
+      {
+        "name": "nextQuoteToken",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "address"
+          }
+        ]
+      },
+      {
+        "name": "balanceOf",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "account"
+          }
+        ],
+        "outputs": [
+          {
+            "type": "uint256"
+          }
+        ]
+      },
+      {
+        "name": "transfer",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "to"
+          },
+          {
+            "type": "uint256",
+            "name": "amount"
+          }
+        ],
+        "outputs": [
+          {
+            "type": "bool"
+          }
+        ]
+      },
+      {
+        "name": "approve",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "spender"
+          },
+          {
+            "type": "uint256",
+            "name": "amount"
+          }
+        ],
+        "outputs": [
+          {
+            "type": "bool"
+          }
+        ]
+      },
+      {
+        "name": "allowance",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "owner"
+          },
+          {
+            "type": "address",
+            "name": "spender"
+          }
+        ],
+        "outputs": [
+          {
+            "type": "uint256"
+          }
+        ]
+      },
+      {
+        "name": "transferFrom",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "from"
+          },
+          {
+            "type": "address",
+            "name": "to"
+          },
+          {
+            "type": "uint256",
+            "name": "amount"
+          }
+        ],
+        "outputs": [
+          {
+            "type": "bool"
+          }
+        ]
+      },
+      {
+        "name": "mint",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "to"
+          },
+          {
+            "type": "uint256",
+            "name": "amount"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "burn",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "uint256",
+            "name": "amount"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "currency",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "supplyCap",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "uint256"
+          }
+        ]
+      },
+      {
+        "name": "paused",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "bool"
+          }
+        ]
+      },
+      {
+        "name": "transferPolicyId",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "uint64"
+          }
+        ]
+      },
+      {
+        "name": "logoURI",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "string"
+          }
+        ]
+      },
+      {
+        "name": "setLogoURI",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "string",
+            "name": "newLogoURI"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "burnBlocked",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "from"
+          },
+          {
+            "type": "uint256",
+            "name": "amount"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "burnAt",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "from"
+          },
+          {
+            "type": "uint256",
+            "name": "amount"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "mintWithMemo",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "to"
+          },
+          {
+            "type": "uint256",
+            "name": "amount"
+          },
+          {
+            "type": "bytes32",
+            "name": "memo"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "burnWithMemo",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "uint256",
+            "name": "amount"
+          },
+          {
+            "type": "bytes32",
+            "name": "memo"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "transferWithMemo",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "to"
+          },
+          {
+            "type": "uint256",
+            "name": "amount"
+          },
+          {
+            "type": "bytes32",
+            "name": "memo"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "transferFromWithMemo",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "from"
+          },
+          {
+            "type": "address",
+            "name": "to"
+          },
+          {
+            "type": "uint256",
+            "name": "amount"
+          },
+          {
+            "type": "bytes32",
+            "name": "memo"
+          }
+        ],
+        "outputs": [
+          {
+            "type": "bool"
+          }
+        ]
+      },
+      {
+        "name": "changeTransferPolicyId",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "uint64",
+            "name": "newPolicyId"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "setSupplyCap",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "uint256",
+            "name": "newSupplyCap"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "pause",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [],
+        "outputs": []
+      },
+      {
+        "name": "unpause",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [],
+        "outputs": []
+      },
+      {
+        "name": "setNextQuoteToken",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "newQuoteToken"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "completeQuoteTokenUpdate",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [],
+        "outputs": []
+      },
+      {
+        "name": "PAUSE_ROLE",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "bytes32"
+          }
+        ]
+      },
+      {
+        "name": "UNPAUSE_ROLE",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "bytes32"
+          }
+        ]
+      },
+      {
+        "name": "ISSUER_ROLE",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "bytes32"
+          }
+        ]
+      },
+      {
+        "name": "BURN_BLOCKED_ROLE",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "bytes32"
+          }
+        ]
+      },
+      {
+        "name": "BURN_AT_ROLE",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "bytes32"
+          }
+        ]
+      },
+      {
+        "name": "permit",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "owner"
+          },
+          {
+            "type": "address",
+            "name": "spender"
+          },
+          {
+            "type": "uint256",
+            "name": "value"
+          },
+          {
+            "type": "uint256",
+            "name": "deadline"
+          },
+          {
+            "type": "uint8",
+            "name": "v"
+          },
+          {
+            "type": "bytes32",
+            "name": "r"
+          },
+          {
+            "type": "bytes32",
+            "name": "s"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "nonces",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "owner"
+          }
+        ],
+        "outputs": [
+          {
+            "type": "uint256"
+          }
+        ]
+      },
+      {
+        "name": "DOMAIN_SEPARATOR",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "bytes32"
+          }
+        ]
+      },
+      {
+        "name": "distributeReward",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "uint256",
+            "name": "amount"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "setRewardRecipient",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "recipient"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "claimRewards",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "uint256"
+          }
+        ]
+      },
+      {
+        "name": "optedInSupply",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "uint128"
+          }
+        ]
+      },
+      {
+        "name": "globalRewardPerToken",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+          {
+            "type": "uint256"
+          }
+        ]
+      },
+      {
+        "name": "userRewardInfo",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "account"
+          }
+        ],
+        "outputs": [
+          {
+            "type": "tuple",
+            "components": [
+              {
+                "type": "address",
+                "name": "rewardRecipient"
+              },
+              {
+                "type": "uint256",
+                "name": "rewardPerToken"
+              },
+              {
+                "type": "uint256",
+                "name": "rewardBalance"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "getPendingRewards",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "account"
+          }
+        ],
+        "outputs": [
+          {
+            "type": "uint128"
+          }
+        ]
+      },
+      {
+        "name": "Transfer",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "from",
+            "indexed": true
+          },
+          {
+            "type": "address",
+            "name": "to",
+            "indexed": true
+          },
+          {
+            "type": "uint256",
+            "name": "amount"
+          }
+        ]
+      },
+      {
+        "name": "Approval",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "owner",
+            "indexed": true
+          },
+          {
+            "type": "address",
+            "name": "spender",
+            "indexed": true
+          },
+          {
+            "type": "uint256",
+            "name": "amount"
+          }
+        ]
+      },
+      {
+        "name": "Mint",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "to",
+            "indexed": true
+          },
+          {
+            "type": "uint256",
+            "name": "amount"
+          }
+        ]
+      },
+      {
+        "name": "Burn",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "from",
+            "indexed": true
+          },
+          {
+            "type": "uint256",
+            "name": "amount"
+          }
+        ]
+      },
+      {
+        "name": "BurnBlocked",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "from",
+            "indexed": true
+          },
+          {
+            "type": "uint256",
+            "name": "amount"
+          }
+        ]
+      },
+      {
+        "name": "BurnAt",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "burner",
+            "indexed": true
+          },
+          {
+            "type": "address",
+            "name": "from",
+            "indexed": true
+          },
+          {
+            "type": "uint256",
+            "name": "amount",
+            "indexed": true
+          }
+        ]
+      },
+      {
+        "name": "TransferWithMemo",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "from",
+            "indexed": true
+          },
+          {
+            "type": "address",
+            "name": "to",
+            "indexed": true
+          },
+          {
+            "type": "uint256",
+            "name": "amount"
+          },
+          {
+            "type": "bytes32",
+            "name": "memo",
+            "indexed": true
+          }
+        ]
+      },
+      {
+        "name": "TransferPolicyUpdate",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "updater",
+            "indexed": true
+          },
+          {
+            "type": "uint64",
+            "name": "newPolicyId",
+            "indexed": true
+          }
+        ]
+      },
+      {
+        "name": "SupplyCapUpdate",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "updater",
+            "indexed": true
+          },
+          {
+            "type": "uint256",
+            "name": "newSupplyCap",
+            "indexed": true
+          }
+        ]
+      },
+      {
+        "name": "PauseStateUpdate",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "updater",
+            "indexed": true
+          },
+          {
+            "type": "bool",
+            "name": "isPaused"
+          }
+        ]
+      },
+      {
+        "name": "NextQuoteTokenSet",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "updater",
+            "indexed": true
+          },
+          {
+            "type": "address",
+            "name": "nextQuoteToken",
+            "indexed": true
+          }
+        ]
+      },
+      {
+        "name": "QuoteTokenUpdate",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "updater",
+            "indexed": true
+          },
+          {
+            "type": "address",
+            "name": "newQuoteToken",
+            "indexed": true
+          }
+        ]
+      },
+      {
+        "name": "RewardDistributed",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "funder",
+            "indexed": true
+          },
+          {
+            "type": "uint256",
+            "name": "amount"
+          }
+        ]
+      },
+      {
+        "name": "RewardRecipientSet",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "holder",
+            "indexed": true
+          },
+          {
+            "type": "address",
+            "name": "recipient",
+            "indexed": true
+          }
+        ]
+      },
+      {
+        "name": "LogoURIUpdated",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "updater",
+            "indexed": true
+          },
+          {
+            "type": "string",
+            "name": "newLogoURI"
+          }
+        ]
+      },
+      {
+        "name": "InsufficientBalance",
+        "type": "error",
+        "inputs": [
+          {
+            "type": "uint256",
+            "name": "available"
+          },
+          {
+            "type": "uint256",
+            "name": "required"
+          },
+          {
+            "type": "address",
+            "name": "token"
+          }
+        ]
+      },
+      {
+        "name": "InsufficientAllowance",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "SupplyCapExceeded",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "InvalidSupplyCap",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "InvalidPayload",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "PolicyForbids",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "InvalidRecipient",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "ContractPaused",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "InvalidCurrency",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "InvalidQuoteToken",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "InvalidAmount",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "NoOptedInSupply",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "Unauthorized",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "ProtectedAddress",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "InvalidToken",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "Uninitialized",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "InvalidTransferPolicyId",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "PermitExpired",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "InvalidSignature",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "LogoURITooLong",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "InvalidLogoURI",
+        "type": "error",
+        "inputs": []
+      },
+      {
+        "name": "RootKeyRetired",
+        "type": "error",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "account"
+          }
+        ]
+      },
+      {
+        "name": "hasRole",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [
+          {
+            "type": "address",
+            "name": "account"
+          },
+          {
+            "type": "bytes32",
+            "name": "role"
+          }
+        ],
+        "outputs": [
+          {
+            "type": "bool"
+          }
+        ]
+      },
+      {
+        "name": "getRoleAdmin",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [
+          {
+            "type": "bytes32",
+            "name": "role"
+          }
+        ],
+        "outputs": [
+          {
+            "type": "bytes32"
+          }
+        ]
+      },
+      {
+        "name": "grantRole",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "bytes32",
+            "name": "role"
+          },
+          {
+            "type": "address",
+            "name": "account"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "revokeRole",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "bytes32",
+            "name": "role"
+          },
+          {
+            "type": "address",
+            "name": "account"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "renounceRole",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "bytes32",
+            "name": "role"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "setRoleAdmin",
+        "type": "function",
+        "stateMutability": "nonpayable",
+        "inputs": [
+          {
+            "type": "bytes32",
+            "name": "role"
+          },
+          {
+            "type": "bytes32",
+            "name": "adminRole"
+          }
+        ],
+        "outputs": []
+      },
+      {
+        "name": "RoleMembershipUpdated",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "bytes32",
+            "name": "role",
+            "indexed": true
+          },
+          {
+            "type": "address",
+            "name": "account",
+            "indexed": true
+          },
+          {
+            "type": "address",
+            "name": "sender",
+            "indexed": true
+          },
+          {
+            "type": "bool",
+            "name": "hasRole"
+          }
+        ]
+      },
+      {
+        "name": "RoleAdminUpdated",
+        "type": "event",
+        "inputs": [
+          {
+            "type": "bytes32",
+            "name": "role",
+            "indexed": true
+          },
+          {
+            "type": "bytes32",
+            "name": "newAdminRole",
+            "indexed": true
+          },
+          {
+            "type": "address",
+            "name": "sender",
+            "indexed": true
+          }
+        ]
+      },
+      {
+        "name": "Unauthorized",
+        "type": "error",
+        "inputs": []
+      }
+    ]
+  },
+  "rolesHash": "0x4e67a73572346df8e7079bb460cdc6f42585736d270b9ef7b3bfc6a6486ce5d0",
+  "sponsorSeed": {
+    "depositId": "a6f699ae-6f2e-41e4-83f9-4704e3e592dc",
+    "ref": "0xa0cc17a624eac4474a285a88eb92a01d9dc7271e2e5fcfa2eacf76992c77820f",
+    "units": "20000000",
+    "mintHash": "0xa5a4c14b2b6f0f615a091127828cd5357136d25507410063e1eb8aa2c5981f99"
+  }
+}

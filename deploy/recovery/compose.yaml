@@ -1,0 +1,113 @@
+# Recovery EC2 only. deploy.sh builds the dedicated protocol image from the same digest-checked
+# SSM source archive, not the app image. Its default entrypoint serves ONLY the recovery API on
+# RECOVERY_SOCKET (0660, group 1000); it must not start the app, ledger, sponsor or an IP listener.
+# Role credentials come from IMDSv2 on the host network, with no credentials passed by Compose.
+name: demousd-recovery
+x-process: &process
+  restart: unless-stopped
+  init: true
+  user: '1000:1000'
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  pids_limit: 128
+  ulimits:
+    core: 0
+  tmpfs:
+    - /tmp:size=32m,noexec,nosuid,nodev
+  logging:
+    driver: none
+
+services:
+  authority:
+    <<: *process
+    # Longer than the authority's own 15 s journal drain (server/recovery-runtime/run.ts): the
+    # default 10 s SIGKILL could land between the external revision CAS and the SQL COMMIT.
+    stop_grace_period: 20s
+    image: demousd-recovery:${RECOVERY_BUILD_ID:?set the shipped authority build tag}
+    pull_policy: never
+    network_mode: host
+    labels:
+      demousd.runtime-sha: ${RECOVERY_RUNTIME_SHA:?}
+    cpus: 1.5
+    mem_limit: 768m
+    environment:
+      AWS_REGION: ${AWS_REGION:?}
+      RP_ID: ${RP_ID:?}
+      ORIGIN: ${ORIGIN:?}
+      RECOVERY_SOCKET: /run/recovery/http.sock
+      RECOVERY_KMS_KEY_ARN: ${RECOVERY_KMS_KEY_ARN:?}
+      RECOVERY_EXPECTED_SIGNER: ${RECOVERY_EXPECTED_SIGNER:?supply the pinned SEC1 public key}
+      RECOVERY_SPONSOR: ${RECOVERY_SPONSOR:?}
+      RECOVERY_TOKEN: ${RECOVERY_TOKEN:?}
+      RECOVERY_FEE_TOKEN: ${RECOVERY_FEE_TOKEN:?C pays its outflow blocklist fees in this token}
+      RECOVERY_CAP_UNITS: ${RECOVERY_CAP_UNITS:?}
+      RECOVERY_VETO_SECONDS: ${RECOVERY_VETO_SECONDS-86400}
+      RECOVERY_PERIOD_SECONDS: ${RECOVERY_PERIOD_SECONDS-604800}
+      RECOVERY_SESSION_SPKI: ${RECOVERY_SESSION_SPKI:?}
+      RECOVERY_BRIDGE_IP: ${RECOVERY_BRIDGE_IP:?}
+      RECOVERY_BRIDGE_PEER_SHA256: ${RECOVERY_BRIDGE_PEER_SHA256:?}
+      RECOVERY_SES_FROM: ${RECOVERY_SES_FROM:?}
+      RECOVERY_SES_CONFIGURATION_SET: ${RECOVERY_SES_CONFIGURATION_SET:?}
+      RECOVERY_DELIVERY_QUEUE_URL: ${RECOVERY_DELIVERY_QUEUE_URL:?}
+      RECOVERY_DB_RESOURCE_ID: ${RECOVERY_DB_RESOURCE_ID:?}
+      RECOVERY_FENCE_TABLE: ${RECOVERY_FENCE_TABLE:?}
+      RECOVERY_GENERATION: ${RECOVERY_GENERATION:?}
+      PGHOST: ${PGHOST:?}
+      PGPORT: '5432'
+      PGDATABASE: demousd_recovery
+      RECOVERY_TEST_RECIPIENT: ${RECOVERY_TEST_RECIPIENT:-}
+      PGUSER: recovery_service
+      PGSSLMODE: verify-full
+      PGSSLROOTCERT: /etc/recovery/rds-ca.pem
+      RECOVERY_RDS_CA_SHA256: ${RECOVERY_RDS_CA_SHA256:?}
+    volumes:
+      - type: bind
+        source: /run/demousd-recovery
+        target: /run/recovery
+        bind: { create_host_path: false }
+      - type: bind
+        source: /etc/demousd-recovery/bridge-identity
+        target: /run/secrets/recovery-bridge
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: /etc/demousd-recovery/rds-ca.pem
+        target: /etc/recovery/rds-ca.pem
+        read_only: true
+        bind: { create_host_path: false }
+
+  private-proxy:
+    <<: *process
+    image: caddy:2.10.2-alpine
+    # The image's /usr/bin/caddy carries the file capability cap_net_bind_service=+ep. With an
+    # empty bounding set the kernel refuses that exec (EPERM) and docker-init exits 1 before
+    # Caddy starts. Keep only this one in the bounding set: no-new-privileges keeps the exec from
+    # raising UID 1000's capabilities, and the listener is the unprivileged 8443.
+    # deploy/recovery/tests/private-proxy runs this service's settings and the empty-set control.
+    cap_add: [NET_BIND_SERVICE]
+    labels:
+      demousd.backend-config-sha: ${RECOVERY_BACKEND_SHA:?}
+    cpus: 0.5
+    mem_limit: 128m
+    networks: [proxy]
+    tmpfs:
+      - /tmp:size=8m,noexec,nosuid,nodev
+      - /config:size=1m,noexec,nosuid,nodev,uid=1000,gid=1000
+      - /data:size=4m,noexec,nosuid,nodev,uid=1000,gid=1000
+    ports:
+      - '${RECOVERY_PRIVATE_IP:?bind only the recovery private IP}:443:8443/tcp'
+    volumes:
+      - ./backend.Caddyfile:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: /etc/demousd-recovery/backend-tls
+        target: /etc/recovery
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: /run/demousd-recovery
+        target: /run/recovery
+        read_only: true
+        bind: { create_host_path: false }
+networks:
+  proxy: {}

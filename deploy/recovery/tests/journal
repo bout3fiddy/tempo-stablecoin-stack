@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+# bash deploy/recovery/tests/journal on a Docker host with node_modules installed. The recovery
+# journal lives on RDS PostgreSQL 17 (aws_db_instance.authority engine_version), not on the
+# ledger's 18.7, so this runs on a disposable 17 cluster: docker pull postgres:17-trixie first.
+# Nothing is pulled here and nothing reaches AWS; the cluster lives on tmpfs, loopback only.
+#   1. The operator's psql bootstrap (deploy/recovery/init.sql) as an RDS-like master: LOGIN,
+#      CREATEROLE and database owner with ADMIN on rds_iam, never superuser. Repeats, stale and
+#      missing fences, a cloned incarnation, populated j26 and j27 journals taking each upgrade
+#      step once, and the runtime's delivery journal as the real recovery_service role.
+#   2. The authority's journal, revision fence and service journey suites on the same server.
+#   3. The standalone wrapper server/recovery-store/migrate.sh on an empty database, twice.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+image=postgres:17-trixie
+docker image inspect "$image" >/dev/null 2>&1 || { echo "Pull $image first." >&2; exit 1; }
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+export POSTGRES_PASSWORD
+steps=$(mktemp -d)
+cid=$(docker run --rm -d --pull never --log-driver none -p 127.0.0.1::5432 \
+  --tmpfs /var/lib/postgresql:rw,size=512m -e POSTGRES_PASSWORD \
+  -v "$PWD/deploy/recovery:/repo/deploy/recovery:ro" \
+  -v "$PWD/server/recovery-service:/repo/server/recovery-service:ro" \
+  -v "$PWD/server/recovery-promotion:/repo/server/recovery-promotion:ro" \
+  -v "$PWD/server/recovery-store:/repo/server/recovery-store:ro" "$image" \
+  -c max_connections=200)
+trap 'docker rm -f "$cid" >/dev/null; rm -rf "$steps"' EXIT
+
+# The entrypoint's temporary init server listens on the socket only; wait for the real one.
+for attempt in $(seq 1 60); do
+  if docker exec "$cid" pg_isready -q -h 127.0.0.1 -U postgres; then break; fi
+  [[ $attempt != 60 ]] || { echo 'PostgreSQL did not become ready.' >&2; exit 1; }
+  sleep 1
+done
+super=(docker exec -i "$cid" psql -X -w -q -U postgres -v ON_ERROR_STOP=1)
+version=$("${super[@]}" -Atc 'SHOW server_version_num')
+[[ $version =~ ^17[0-9]{4}$ ]] || { echo "Expected PostgreSQL 17, got $version." >&2; exit 1; }
+echo "PostgreSQL $("${super[@]}" -Atc 'SHOW server_version') (RDS journal major)."
+
+# --- 1. Operator bootstrap ------------------------------------------------------------------------
+
+"${super[@]}" <<'SQL'
+CREATE ROLE rds_iam;
+CREATE ROLE recovery_admin LOGIN CREATEROLE;
+GRANT rds_iam TO recovery_admin WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+CREATE DATABASE demousd_recovery OWNER recovery_admin;
+SQL
+sql=("${super[@]}" -d demousd_recovery)
+[[ $("${sql[@]}" -Atc "SELECT NOT rolsuper FROM pg_roles WHERE rolname = 'recovery_admin'") == t ]]
+
+# Each upgrade step comes from the extraction operator step_recovery_db sources. Sourcing the whole
+# operator needs deploy.sh's environment (define, note), so only the shared helper is sourced.
+REPO=$PWD
+# shellcheck source=deploy/recovery/migration
+source deploy/recovery/migration
+recovery_migration 'reviewed possession' "$steps/possession.sql" || exit 1
+recovery_migration 'veto-only notice' "$steps/veto-only.sql" || exit 1
+for step in possession veto-only; do
+  docker exec -i "$cid" sh -c "cat > /tmp/$step.sql" < "$steps/$step.sql"
+done
+bootstrap() {
+  docker exec -i "$cid" psql -X -w -U "${4:-recovery_admin}" -d demousd_recovery \
+    -v ON_ERROR_STOP=1 -1 -v db_id="$1" -v revision="$2" -v gen="${3:-1}" \
+    -v possession_sql=/tmp/possession.sql -v veto_only_sql=/tmp/veto-only.sql \
+    -f /repo/deploy/recovery/init.sql >/dev/null
+}
+refuses() { if "$@" 2>/dev/null; then echo "Unexpected journal admission: $*" >&2; exit 1; fi; }
+refuses_with() { # refuses_with MESSAGE COMMAND...: the refusal must be this one, not another
+  local message=$1 output
+  shift
+  if output=$("$@" 2>&1); then echo "Unexpected journal admission: $*" >&2; exit 1; fi
+  grep -Fq "$message" <<<"$output" || { echo "Unexpected refusal: $output" >&2; exit 1; }
+}
+refuses_with 'Unexpected recovery database' bootstrap db-ORIGINAL 0 1 postgres
+refuses bootstrap db-ORIGINAL 1
+refuses bootstrap db-ORIGINAL 0 2
+bootstrap db-ORIGINAL 0
+bootstrap db-ORIGINAL 0
+refuses bootstrap db-CLONE 0
+refuses bootstrap db-ORIGINAL 0 2
+[[ $("${sql[@]}" -Atc "SELECT pg_has_role('recovery_service','rds_iam','MEMBER') AND NOT
+  has_schema_privilege('recovery_service','recovery','CREATE') AND NOT
+  has_database_privilege('recovery_service','demousd_recovery','CREATE')") == t ]]
+refuses "${sql[@]}" -c "SET ROLE recovery_service; UPDATE recovery.fence SET db_id='db-CLONE'"
+refuses_with 'Mutation missing external revision' \
+  "${sql[@]}" -c "SET ROLE recovery_service; INSERT INTO recovery.enrollment VALUES
+  ('0x$(printf '%040d' 1)', 1, 1, 1, '0x11', '0x22', '0x$(printf '%064d' 0)', 'a@b.c', true)"
+"${sql[@]}" -c 'SET ROLE recovery_service; UPDATE recovery.fence SET revision=1'
+refuses bootstrap db-ORIGINAL 0
+bootstrap db-ORIGINAL 1
+
+# Delivery receipts are write-once for the service: record and read, never rewrite or delete.
+receipts_narrow="SELECT has_table_privilege('recovery_service','recovery.notice_delivery','SELECT')
+  AND has_table_privilege('recovery_service','recovery.notice_delivery','INSERT')
+  AND NOT has_table_privilege('recovery_service','recovery.notice_delivery','UPDATE')
+  AND NOT has_table_privilege('recovery_service','recovery.notice_delivery','DELETE')
+  AND NOT has_table_privilege('recovery_service','recovery.notice_delivery','TRUNCATE')"
+[[ $("${sql[@]}" -Atc "$receipts_narrow") == t ]]
+
+# Populated journals from before each step. j27 lacks only the veto-only step; j26 also lacks
+# reviewed possession. Each holds an acknowledgement-era delivering notice, an acknowledged wait
+# and a partial onboarding at possess-H, written as sealed service work would be.
+drop_possession() {
+  "${sql[@]}" -c 'DROP TRIGGER guard_possession ON recovery.operation' \
+    -c 'DROP FUNCTION recovery.guard_possession()' \
+    -c 'ALTER TABLE recovery.operation DROP COLUMN possession'
+}
+to_j27() {
+  "${sql[@]}" -c 'ALTER TABLE recovery.operation DROP CONSTRAINT veto_only_notice' \
+    -c 'DROP TABLE recovery.notice_delivery'
+}
+to_j26() { to_j27; drop_possession; }
+
+# Steps are independent: a journal missing only possession takes only that step. The former
+# suffix include replayed the installed veto-only step (duplicate veto_only_notice).
+drop_possession
+bootstrap db-ORIGINAL 1
+[[ $("${sql[@]}" -Atc "SELECT count(*) FROM pg_constraint
+  WHERE conname = 'veto_only_notice'") == 1 ]]
+
+id() { printf '%s0000000-0000-4000-8000-%012d' "$1" "$2"; } # id FIXTURE N
+hex() { printf '0x%s%0*d' "$1" "$(($2 - 1))" "$3"; }       # hex FIXTURE DIGITS N
+legacy_rows() { # legacy_rows FIXTURE (one hex digit)
+  local p=$1 config inbox=owner@example.org
+  config=$(hex "$p" 64 0)
+  "${sql[@]}" <<SQL
+BEGIN;
+INSERT INTO recovery.enrollment VALUES
+  ('$(hex "$p" 40 1)', 1, 1, 42431, '0x11', '0x22', '$config', '$inbox', true),
+  ('$(hex "$p" 40 2)', 1, 1, 42431, '0x11', '0x22', '$config', '$inbox', true);
+INSERT INTO recovery.intent(id, wallet, epoch, generation, config, chain_id, digest,
+  replacement, expires_ms, earliest_ms, requested_ms, wait_ms, material, state, veto_hash,
+  delivery_hash, not_before_ms) VALUES
+  ('$(id "$p" 1)', '$(hex "$p" 40 1)', 1, 1, '$config', 42431, '$(hex "$p" 64 11)', '0x33',
+    500000000, 2000, 1000, 86400000, '0x44', 'delivering', '$(hex "$p" 64 21)', NULL, NULL),
+  ('$(id "$p" 2)', '$(hex "$p" 40 2)', 1, 1, '$config', 42431, '$(hex "$p" 64 12)', '0x33',
+    500000000, 2000, 1000, 86400000, '0x44', 'waiting', '$(hex "$p" 64 22)',
+    '$(hex "$p" 64 32)', 86401000);
+INSERT INTO recovery.operation(id, bearer, locator, bridge_id, source, generation, wallet, inbox,
+  epoch, config, phase, keys, ack_hash, expires_ms, review, next_ms) VALUES
+  ('$(id "$p" 3)', '$(hex "$p" 64 43)', '$(hex "$p" 64 53)', '$(id "$p" 13)', NULL, 1,
+    '$(hex "$p" 40 3)', '$inbox', 0, '$config', 'possess-H', '{}', NULL, 500000000,
+    '{"action":"enroll"}', 0),
+  ('$(id "$p" 1)', '$(hex "$p" 64 41)', NULL, NULL, '$(id "$p" 3)', 1, '$(hex "$p" 40 1)',
+    '$inbox', 1, '$config', 'notice', '{}', '$(hex "$p" 64 61)', 500000000,
+    '{"action":"replace"}', 777),
+  ('$(id "$p" 2)', '$(hex "$p" 64 42)', NULL, NULL, '$(id "$p" 3)', 1, '$(hex "$p" 40 2)',
+    '$inbox', 1, '$config', 'notice', '{}', '$(hex "$p" 64 62)', 500000000,
+    '{"action":"replace"}', 888);
+SELECT set_config('demousd.recovery_dirty', 'sealed', true);
+COMMIT;
+SQL
+}
+# The unacknowledged notice expires without delivery evidence; the acknowledged wait keeps its
+# recorded not-before; no acknowledgement survives; the partial onboarding resumes under the
+# possession guard as the service role.
+legacy_upgraded() { # legacy_upgraded FIXTURE
+  local p=$1
+  [[ $("${sql[@]}" -Atc "SELECT
+    (SELECT state = 'expired' AND veto_hash IS NULL FROM recovery.intent WHERE id = '$(id "$p" 1)')
+    AND (SELECT state = 'waiting' AND veto_hash = '$(hex "$p" 64 22)'
+      AND delivery_hash = '$(hex "$p" 64 32)' AND not_before_ms = 86401000
+      FROM recovery.intent WHERE id = '$(id "$p" 2)')
+    AND (SELECT count(*) = 1 FROM recovery.transition WHERE intent_id = '$(id "$p" 1)'
+      AND state = 'expired')
+    AND (SELECT count(*) = 2 FROM recovery.operation WHERE source = '$(id "$p" 3)'
+      AND phase = 'notice' AND ack_hash IS NULL AND next_ms = 0)
+    AND (SELECT phase = 'possess-H' AND possession IS NULL FROM recovery.operation
+      WHERE id = '$(id "$p" 3)')") == t ]] || { echo "Fixture $p upgraded unsafely." >&2; exit 1; }
+  "${sql[@]}" -1 -c 'SET ROLE recovery_service' -c "UPDATE recovery.operation
+    SET possession = '{\"role\":\"H\"}', phase = 'approve'
+    WHERE id = '$(id "$p" 3)' AND phase = 'possess-H'" \
+    -c "SELECT set_config('demousd.recovery_dirty', 'sealed', true)"
+  local phase
+  phase=$("${sql[@]}" -Atc "SELECT phase FROM recovery.operation WHERE id = '$(id "$p" 3)'")
+  [[ $phase == approve ]] || { echo "Fixture $p partial onboarding did not resume." >&2; exit 1; }
+}
+upgrade_state="SELECT count(*) FILTER (WHERE state = 'delivering') || ':' || count(*)
+  || ':' || (SELECT count(*) FROM recovery.transition) FROM recovery.intent"
+
+to_j26
+legacy_rows a
+bootstrap db-ORIGINAL 1
+legacy_upgraded a
+to_j27
+legacy_rows b
+bootstrap db-ORIGINAL 1
+legacy_upgraded b
+[[ $("${sql[@]}" -Atc "SELECT has_column_privilege('recovery_service','recovery.operation',
+  'possession','UPDATE') AND EXISTS (SELECT FROM pg_trigger WHERE tgname = 'guard_possession'
+  AND tgrelid = 'recovery.operation'::regclass)") == t ]]
+[[ $("${sql[@]}" -Atc "$receipts_narrow") == t ]]
+
+# Repeats are no-ops: a veto-era delivering notice written after the upgrade is never expired.
+"${sql[@]}" <<SQL
+BEGIN;
+INSERT INTO recovery.enrollment VALUES
+  ('$(hex c 40 1)', 1, 1, 42431, '0x11', '0x22', '$(hex c 64 0)', 'owner@example.org', true);
+INSERT INTO recovery.intent(id, wallet, epoch, generation, config, chain_id, digest,
+  replacement, expires_ms, earliest_ms, requested_ms, wait_ms, material, state, veto_hash)
+  VALUES ('$(id c 1)', '$(hex c 40 1)', 1, 1, '$(hex c 64 0)', 42431, '$(hex c 64 11)', '0x33',
+    500000000, 2000, 1000, 86400000, '0x44', 'delivering', '$(hex c 64 21)');
+SELECT set_config('demousd.recovery_dirty', 'sealed', true);
+COMMIT;
+SQL
+before=$("${sql[@]}" -Atc "$upgrade_state")
+bootstrap db-ORIGINAL 1
+bootstrap db-ORIGINAL 1
+[[ $("${sql[@]}" -Atc "$upgrade_state") == "$before" && $before == 1:* ]] ||
+  { echo 'A repeated bootstrap replayed an upgrade step.' >&2; exit 1; }
+
+# A half-applied step is refused, never repaired or replayed.
+"${sql[@]}" -c 'ALTER TABLE recovery.operation DROP CONSTRAINT veto_only_notice'
+refuses_with 'division by zero' bootstrap db-ORIGINAL 1
+"${sql[@]}" -c 'ALTER TABLE recovery.operation ADD CONSTRAINT veto_only_notice
+  CHECK (ack_hash IS NULL)'
+
+# The runtime's delivery journal, connected as the real recovery_service role: it records
+# authenticated delivery once, ignores a replay and reads it back. It cannot rewrite or delete.
+port=$(docker port "$cid" 5432/tcp | head -1)
+port=${port##*:}
+[[ $port =~ ^[0-9]{2,5}$ ]] || { echo 'No loopback port for PostgreSQL.' >&2; exit 1; }
+SERVICE_PASSWORD=$(openssl rand -hex 24)
+"${super[@]}" -d demousd_recovery -v pw="$SERVICE_PASSWORD" <<'SQL'
+ALTER ROLE recovery_service PASSWORD :'pw';
+SQL
+RECOVERY_DATABASE_URL="postgresql://recovery_service:$SERVICE_PASSWORD@127.0.0.1:$port"
+RECOVERY_DATABASE_URL+=/demousd_recovery
+export RECOVERY_DATABASE_URL
+node --import tsx --input-type=module - "$(id c 1)" <<'JS'
+import { signingClaims } from './server/recovery-runtime/claim.ts'
+const [intentId] = process.argv.slice(2)
+const settings = { connectionString: process.env.RECOVERY_DATABASE_URL, generation: 1n }
+const refused = async () => { throw Error('Enrollment is not consulted for delivery') }
+const claims = signingClaims(settings, { now: () => 0 }, refused)
+const evidence = { intentId, messageId: 'ses-delivery-1', recipient: 'owner@example.org',
+  deliveredMs: 86401000 }
+try {
+  await claims.deliveries.record(evidence)
+  await claims.deliveries.record({ ...evidence, deliveredMs: 86402000 })
+  const found = await claims.deliveries.find(intentId, 'Owner@Example.org')
+  if (found?.messageId !== evidence.messageId) throw Error('Delivery evidence was not read back')
+  if (await claims.deliveries.find(intentId, 'other@example.org')) throw Error('Wrong recipient')
+} finally {
+  await claims.close()
+}
+JS
+unset RECOVERY_DATABASE_URL
+[[ $("${sql[@]}" -Atc "SELECT count(*) || ':' || min(delivered_ms) FROM recovery.notice_delivery
+  WHERE intent_id = '$(id c 1)'") == 1:86401000 ]]
+for mutation in "UPDATE recovery.notice_delivery SET delivered_ms = 1" \
+  'DELETE FROM recovery.notice_delivery' 'TRUNCATE recovery.notice_delivery'; do
+  refuses_with 'permission denied' "${sql[@]}" -c 'SET ROLE recovery_service' -c "$mutation"
+done
+[[ $("${sql[@]}" -Atc 'SELECT count(*) FROM recovery.notice_delivery') == 1 ]]
+
+# A lost cursor is never recreated.
+"${sql[@]}" -c 'DELETE FROM recovery.fence'
+refuses bootstrap db-ORIGINAL 0
+[[ $("${sql[@]}" -Atc 'SELECT count(*) FROM recovery.fence') == 0 ]]
+echo 'Operator bootstrap on PostgreSQL 17: passed.'
+
+# --- 2. Authority store and service suites -------------------------------------------------------
+
+"${super[@]}" -c 'DROP DATABASE demousd_recovery WITH (FORCE)' -c 'CREATE DATABASE demousd_recovery'
+(
+  unset DATABASE_URL RECOVERY_TEST_CA_FILE
+  url="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port"
+  export RECOVERY_DATABASE_URL=$url/demousd_recovery
+  exec node --import tsx --test --test-concurrency=1 \
+    integration/recovery-store/journal.database.test.ts \
+    integration/recovery-store/revision.database.test.ts \
+    integration/recovery-service/journey.database.test.ts
+)
+
+# --- 3. Standalone journal migration --------------------------------------------------------------
+
+# The wrapper installs the journal on an empty loopback demousd_recovery, the only database the store
+# accepts; a rerun finds version 1 and changes nothing.
+"${super[@]}" -c 'DROP DATABASE demousd_recovery WITH (FORCE)' -c 'CREATE DATABASE demousd_recovery'
+for run in first again; do
+  RECOVERY_DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/demousd_recovery" \
+    sh server/recovery-store/migrate.sh
+done
+[[ $("${super[@]}" -d demousd_recovery -Atc 'SELECT version FROM recovery.version') == 1 ]]
+echo 'Standalone journal migration on PostgreSQL 17: passed.'

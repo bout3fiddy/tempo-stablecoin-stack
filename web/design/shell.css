@@ -1,0 +1,1220 @@
+@layer layout {
+  /* App shell: an unboxed action column beside the main panel ------------------------------ */
+  .app {
+    display: grid;
+    grid-template-columns: var(--layout-sidebar) minmax(0, 1fr);
+    min-height: 100dvh;
+  }
+
+  .sidebar {
+    position: sticky;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+    height: 100dvh;
+    padding: var(--space-6) var(--space-4) var(--space-5);
+    overflow-y: auto;
+    border-right: 1px solid var(--color-ink-a08);
+  }
+
+  .sidebar-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0 var(--space-2);
+    color: var(--color-ink);
+    font-size: var(--text-lg);
+    font-weight: var(--font-weight-bold);
+    letter-spacing: var(--tracking-tight);
+    text-decoration: none;
+  }
+
+  /* An optional second line under the name: which surface this is (the admin's audience). */
+  .brand-text {
+    display: grid;
+    line-height: var(--line-height-snug);
+  }
+
+  .brand-text small {
+    color: var(--color-ink-subtle);
+    font-size: var(--text-xs);
+    font-weight: var(--font-weight-regular);
+    letter-spacing: var(--tracking-ui);
+  }
+
+  .menu-toggle {
+    display: none;
+  }
+
+  .sidebar-menu {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .sidebar-menu-inner {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--space-5);
+  }
+
+  .nav {
+    display: grid;
+    gap: var(--space-4);
+  }
+
+  .nav-list {
+    display: grid;
+    gap: 0.125rem;
+  }
+
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    width: 100%;
+    min-height: 2.5rem;
+    padding: 0 var(--space-3);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-ink-muted);
+    font-size: var(--text-sm);
+    font-weight: var(--font-weight-regular);
+    letter-spacing: var(--tracking-ui);
+    text-align: left;
+    text-decoration: none;
+    cursor: pointer;
+    transition:
+      background-color var(--duration-fast) ease,
+      color var(--duration-fast) ease;
+  }
+
+  .nav-item .icon {
+    width: var(--icon-size-sm);
+    height: var(--icon-size-sm);
+    color: var(--color-ink-subtle);
+  }
+
+  .nav-item:hover:not(:disabled, [aria-current='page'], [aria-selected='true']) {
+    color: var(--color-ink);
+    background: var(--color-ink-a05);
+  }
+
+  .nav-item:focus-visible {
+    outline-offset: -2px;
+  }
+
+  /* The current item (aria-current in the wallet, aria-selected on the admin's tabs) is a flat
+     highlight with bold ink: no raised pill, bar or underline. */
+  .nav-item:is([aria-current='page'], [aria-selected='true']) {
+    color: var(--color-ink);
+    font-weight: var(--font-weight-bold);
+    background: var(--color-selected);
+  }
+
+  .nav-item:is([aria-current='page'], [aria-selected='true']) .icon {
+    color: var(--color-accent-ink);
+  }
+
+  .nav-item:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .nav-hint {
+    padding: 0 var(--space-3);
+    font-size: var(--text-2xs);
+    line-height: var(--line-height-snug);
+    color: var(--color-ink-subtle);
+  }
+
+  .sidebar-foot {
+    display: grid;
+    gap: var(--space-3);
+    margin-top: auto;
+    padding: var(--space-4) var(--space-2) 0;
+    border-top: 1px solid var(--color-ink-a08);
+  }
+
+  .account {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+
+  .account .avatar {
+    width: 2rem;
+    height: 2rem;
+  }
+
+  .account-text {
+    display: grid;
+    min-width: 0;
+    font-size: var(--text-xs);
+    line-height: var(--line-height-snug);
+  }
+
+  .account-text .mono {
+    color: var(--color-ink-subtle);
+  }
+
+  .sidebar-foot .btn {
+    justify-self: start;
+    margin-left: calc(-1 * var(--space-2));
+  }
+
+  /* The switch is a whole row: its label and track line up with the navigation items' padding. */
+  .sidebar-foot .theme-switch {
+    grid-column: 1 / -1;
+    justify-self: stretch;
+    margin-inline: calc(-1 * var(--space-2));
+  }
+
+  /* Main panel ----------------------------------------------------------------------------- */
+  .main-panel {
+    min-width: 0;
+    padding: 0 var(--layout-gutter) var(--space-16);
+  }
+
+  /* Centred like local_pulse's page shell; the inspector widens it when details are open. */
+  .main-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-6);
+    width: 100%;
+    max-width: var(--layout-content-max);
+    margin: 0 auto;
+  }
+
+
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3) var(--space-6);
+    min-height: 5.5rem;
+    padding-top: var(--space-6);
+    max-width: var(--layout-content-max);
+  }
+
+  .topbar h1 {
+    font-size: var(--text-xl);
+    font-weight: var(--font-weight-bold);
+    letter-spacing: var(--tracking-tight);
+  }
+
+  .sync {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    min-height: var(--control-height-sm);
+    font-size: var(--text-2xs);
+    letter-spacing: 0.02em;
+    color: var(--color-ink-subtle);
+  }
+
+  .sync-dot {
+    width: 0.45rem;
+    height: 0.45rem;
+    border-radius: var(--radius-full);
+    background: var(--color-success);
+  }
+
+  .sync-dot.is-paused {
+    background: var(--color-warning);
+  }
+
+  .stack {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-8);
+    align-content: start;
+    min-width: 0;
+  }
+
+  .dashboard {
+    display: grid;
+    grid-template-columns: minmax(0, var(--layout-content-max));
+    gap: var(--space-8);
+    align-items: start;
+  }
+
+  /* Wide screens keep the details column reserved, so opening a receipt never moves the page:
+     the content stays where it is and the receipt fills the column beside it. */
+  @media (min-width: 78.01rem) {
+    /* The page and its dashboard share one pair of tracks: the title bar lines up with the
+       content column, whatever width the screen gives it. */
+    .main-inner:has(> .dashboard) {
+      grid-template-columns: minmax(0, var(--layout-content-max)) var(--layout-inspector);
+      column-gap: var(--space-8);
+      max-width: calc(var(--layout-content-max) + var(--layout-inspector) + var(--space-8));
+    }
+
+    .main-inner:has(> .dashboard) > :not(.topbar) {
+      grid-column: 1 / -1;
+    }
+
+    .dashboard {
+      grid-template-columns: minmax(0, var(--layout-content-max)) var(--layout-inspector);
+    }
+  }
+
+  .inspector {
+    position: sticky;
+    top: var(--space-6);
+    max-height: calc(100dvh - 2 * var(--space-6));
+    overflow-y: auto;
+    scrollbar-width: thin;
+    border-radius: var(--radius-xl);
+  }
+
+  /* Closed: the live status line flows under the content when it has something to say... */
+  .dashboard:not(.has-details) .inspector {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+
+  /* ...and when silent stays mounted but takes no space and no tab stop. */
+  .dashboard:not(.has-details) .inspector:has(.aside-status:empty) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  /* Page-level messages show as a toast: always in view and never shifting the content. */
+  main > .notice:not(:empty) {
+    position: fixed;
+    left: 50%;
+    bottom: var(--space-5);
+    z-index: 25;
+    width: min(34rem, calc(100% - 2 * var(--space-4)));
+    transform: translateX(-50%);
+    /* Each toast sits above the ones before it (Shell measures them). */
+    margin-bottom: var(--toast-offset, 0px);
+  }
+
+  /* While a toast shows, keep the page's end and keyboard focus clear of it, however tall the
+     toasts wrap (--toast-space is their measured height). */
+  html:has(main > .notice:not(:empty)) {
+    scroll-padding-bottom: calc(var(--toast-space, 4rem) + var(--space-8));
+  }
+
+  html:has(main > .notice:not(:empty)) .main-panel {
+    padding-bottom: calc(var(--toast-space, 4rem) + var(--space-10));
+  }
+
+  @media (min-width: 54.01rem) {
+    main > .notice:not(:empty) {
+      left: calc(var(--layout-sidebar) + (100% - var(--layout-sidebar)) / 2);
+      width: min(34rem, calc(100% - var(--layout-sidebar) - 2 * var(--space-6)));
+    }
+  }
+
+  .aside-status:not(:empty) {
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-md);
+    font-size: var(--text-xs);
+    color: var(--color-ink-muted);
+    background: var(--color-surface);
+    box-shadow: var(--ring-inset-subtle);
+  }
+
+  .splash {
+    display: grid;
+    place-items: center;
+    align-content: center;
+    gap: var(--space-3);
+    min-height: 100dvh;
+    color: var(--color-ink-subtle);
+    font-size: var(--text-xs);
+  }
+
+  .composer form > [role='alert'] {
+    margin-top: var(--space-5);
+  }
+
+  /* Balance: on the canvas, no card ------------------------------------------------------- */
+  .balance {
+    display: grid;
+    gap: var(--space-3);
+  }
+
+  .balance .figure-row {
+    gap: var(--space-4);
+  }
+
+  .balance-amount {
+    font-size: var(--text-display);
+    font-weight: var(--font-weight-bold);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: var(--tracking-display);
+    line-height: var(--line-height-tight);
+    overflow-wrap: anywhere;
+  }
+
+  .balance-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    font-size: var(--text-xs);
+    color: var(--color-ink-subtle);
+  }
+
+  /* An address with its copy icon right after it, like a statement line; the icon turns into a
+     check once copied. The copy status (failures) follows. */
+  /* Grid, not flex: the address wraps inside its own column and the icon stays beside it. */
+  .address-line {
+    display: grid;
+    grid-template-columns: minmax(0, max-content) auto;
+    justify-content: start;
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
+  }
+
+  .address-line .address {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: var(--text-xs);
+    color: var(--color-ink-muted);
+  }
+
+  .address-line-lg .address {
+    font-size: var(--text-md);
+    color: var(--color-ink);
+  }
+
+  .address-line .button-row {
+    display: contents;
+  }
+
+  .address-line .copy-status:not(:empty) {
+    grid-column: 1 / -1;
+  }
+
+  .token-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    vertical-align: -0.2em;
+  }
+
+  .quick-actions,
+  .menu-backdrop {
+    display: none;
+  }
+
+  .quick-hint {
+    display: none;
+  }
+
+  .balance-empty {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3) var(--space-4);
+    margin-top: var(--space-2);
+    font-size: var(--text-sm);
+    color: var(--color-ink-muted);
+  }
+
+  /* The one card for work in flight, and the form. Review and receipt sit inside, unboxed. */
+  .composer,
+  .operation {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-5);
+  }
+
+  .composer-head,
+  .operation-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3) var(--space-4);
+  }
+
+  .composer-head h2,
+  .operation-title {
+    flex: 1;
+    min-width: 12rem;
+    font-size: var(--text-lg);
+    font-weight: var(--font-weight-bold);
+  }
+
+  .operation > .mono {
+    margin-top: calc(-1 * var(--space-4));
+    font-size: var(--text-xs);
+    color: var(--color-ink-subtle);
+  }
+
+  .operation-id-label {
+    font-size: var(--text-xs);
+    font-weight: var(--font-weight-regular);
+    color: var(--color-ink-subtle);
+  }
+
+  .operation-message {
+    font-size: var(--text-sm);
+    color: var(--color-ink-muted);
+  }
+
+  .review {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+    padding-top: var(--space-5);
+    border-top: 1px solid var(--color-ink-a08);
+  }
+
+  .review h3 {
+    font-size: var(--text-md);
+    font-weight: var(--font-weight-bold);
+  }
+
+  /* The amount being approved: what it is on the left, the figure on the right. */
+  .review .figure-row {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+  }
+
+  /* Receipt: a thermal slip. A narrow paper sheet with a centred title, statement lines (label
+     left, value right) in mono figures, dotted rules between sections and a strong total.
+     Only real evidence is printed on it: no barcode, logo or decoration. */
+  .receipt {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+    justify-self: center;
+    width: min(100%, var(--layout-receipt));
+    padding: var(--space-6) var(--space-5) var(--space-5);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    background: var(--color-paper);
+    box-shadow: var(--shadow-paper);
+  }
+
+  .receipt-head {
+    display: grid;
+    justify-items: center;
+    gap: var(--space-2);
+    padding-bottom: var(--space-4);
+    border-bottom: var(--rule-dotted);
+    text-align: center;
+  }
+
+  .receipt h3 {
+    font-size: var(--text-md);
+    font-weight: var(--font-weight-bold);
+  }
+
+  .receipt .avatar {
+    width: 2rem;
+    height: 2rem;
+  }
+
+  /* Statement lines: label left, value right; a long value wraps to its own line, still right. */
+  .receipt .facts {
+    border-top: 0;
+  }
+
+  .receipt .fact {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 var(--space-4);
+    padding: var(--space-1) 0;
+    border-bottom: 0;
+  }
+
+  .receipt .fact dt {
+    flex: none;
+  }
+
+  .receipt .fact dd {
+    flex: 1 1 12rem;
+    font-size: var(--text-xs);
+    text-align: right;
+  }
+
+  /* The total: set off by a dotted rule, label left and the amount right, larger and bold. */
+  .receipt-total {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-1) var(--space-4);
+    padding-top: var(--space-4);
+    border-top: var(--rule-dotted);
+  }
+
+  .receipt-total .figure-label {
+    font-weight: var(--font-weight-bold);
+    color: var(--color-ink);
+  }
+
+  .receipt-total .figure {
+    font-size: var(--text-2xl);
+    text-align: right;
+  }
+
+  .receipt .link-external {
+    justify-self: center;
+  }
+
+  /* Dismiss (a finalized Send in the saved instruction): a bare × pinned to the sheet's top
+     right, clear of the centred mark and title. No fill, ring or shadow at rest or on hover;
+     the ink darkens instead. The square keeps its 44px hit area (::after) and the shared focus
+     ring. It hides the view, not the payment. */
+  /* A finished payment's close: a bare glyph at the card's top right (no box at rest or hover),
+     keeping its 44px hit area and the shared focus ring. */
+  .operation:has(> .operation-head .operation-dismiss) {
+    position: relative;
+  }
+
+  /* The heading row keeps clear of the corner, however it wraps. */
+  .operation-head:has(.operation-dismiss) {
+    padding-right: var(--space-10);
+  }
+
+  .operation-dismiss {
+    position: absolute;
+    top: var(--space-2);
+    right: var(--space-2);
+  }
+
+  /* Every close mark (finished payment, details, payment link): a bare glyph, no box at rest or
+     on hover, keeping its 44px hit area and the shared focus ring. */
+  .btn-close {
+    color: var(--color-ink-muted);
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .btn-close:hover,
+  .btn-close:active {
+    color: var(--color-ink);
+    background: transparent;
+  }
+
+  .btn-close .icon {
+    width: var(--icon-size-md);
+    height: var(--icon-size-md);
+  }
+
+  /* Activity: a heading and text tabs over a plain hairline list ------------------------- */
+  .activity {
+    display: grid;
+    gap: var(--space-2);
+    scroll-margin-top: var(--space-6);
+  }
+
+  /* Heading, then the tab row on the list's hairline: both share the content's left edge. */
+  .section-head {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-2);
+  }
+
+  .section-title {
+    font-size: var(--text-lg);
+    font-weight: var(--font-weight-bold);
+  }
+
+  .list {
+    border-top: 1px solid var(--color-ink-a08);
+  }
+
+  .list .activity-row {
+    padding-inline: 0;
+  }
+
+  .list-label {
+    padding: var(--space-6) 0 var(--space-2);
+    font-size: var(--text-xs);
+    font-weight: var(--font-weight-regular);
+    color: var(--color-ink-subtle);
+    border-bottom: 1px solid var(--color-ink-a08);
+  }
+
+  .list .activity-note,
+  .list .activity-empty {
+    padding-inline: 0;
+  }
+
+  .list .activity-row.is-open {
+    padding-inline: var(--space-3);
+  }
+
+  .list-label:focus-visible {
+    scroll-margin-top: var(--space-8);
+  }
+
+  /* History pages: status text first, then Newest / Newer / Older. */
+  .pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-4);
+    padding: var(--space-4) 0;
+    font-size: var(--text-sm);
+    color: var(--color-ink-subtle);
+  }
+
+  /* Details inspector (one card) ----------------------------------------------------------- */
+  .details {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
+    scroll-margin-top: var(--space-4);
+  }
+
+  .details-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .details-head h2 {
+    font-size: var(--text-md);
+    font-weight: var(--font-weight-bold);
+  }
+
+  .details > .mono {
+    font-size: var(--text-xs);
+    color: var(--color-ink-subtle);
+  }
+
+  .details .fact {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The inspector's own facts stack in one column, so their values read from the left. */
+  .details > .facts dd {
+    text-align: left;
+  }
+
+  /* A receipt inside the narrow inspector fills it: the card is already the sheet's frame. */
+  .details .receipt {
+    width: 100%;
+  }
+
+  /* Receive view --------------------------------------------------------------------------- */
+  .receive {
+    display: grid;
+    gap: var(--space-4);
+    max-width: 34rem;
+  }
+
+  /* Payment links, their deliveries and received payments: hairline statement rows. */
+  .payment-links,
+  .received-payments,
+  .link-deliveries {
+    border-top: 1px solid var(--color-ink-a08);
+  }
+
+  .payment-links li,
+  .received-payments li,
+  .link-deliveries li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
+    padding: var(--space-2) 0;
+    border-bottom: 1px solid var(--color-ink-a08);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  /* A row's phrases may shrink below an address's full width, so its Hex elides on a phone
+     instead of pushing the page sideways. */
+  .payment-links li > *,
+  .received-payments li > *,
+  .link-deliveries li > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .payment-links .btn-link {
+    padding-inline: 0;
+    white-space: normal;
+    text-align: left;
+  }
+
+  .payment-link-url {
+    font-size: var(--text-xs);
+  }
+
+  /* Signed-out landing --------------------------------------------------------------------- */
+  .landing {
+    display: grid;
+    grid-template-columns: minmax(24rem, 1fr) minmax(0, 1.15fr);
+    min-height: 100dvh;
+  }
+
+  /* Beside the showcase, brand row and form share one centred measure, however wide the half. */
+  .signin {
+    --signin-measure: 24rem;
+    position: sticky;
+    top: 0;
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    min-height: 100dvh;
+    max-height: 100dvh;
+    overflow-y: auto;
+    padding-block: var(--space-8);
+    padding-inline: max(clamp(1.5rem, 5vw, 4rem), (100% - var(--signin-measure)) / 2);
+  }
+
+  .signin-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .signin-head .brand {
+    padding: 0;
+  }
+
+  .signin-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-5);
+    width: 100%;
+    max-width: var(--signin-measure);
+    margin: auto 0;
+    padding: var(--space-12) 0;
+  }
+
+  .signin-body h1 {
+    font-size: var(--text-3xl);
+    font-weight: var(--font-weight-bold);
+    letter-spacing: var(--tracking-display);
+    line-height: var(--line-height-tight);
+  }
+
+  .lede {
+    color: var(--color-ink-muted);
+    font-size: var(--text-md);
+  }
+
+  .signin-actions {
+    display: grid;
+    gap: var(--space-3);
+  }
+
+  /* The operator door: same button as the wallet's, set apart by a hairline. */
+  .signin-foot {
+    padding-top: var(--space-5);
+    border-top: 1px solid var(--color-ink-a08);
+  }
+
+  /* Showcase: a square, full-bleed sheet with one drawing, the coyote scene (LandingArt,
+     landing-art.css), edge to edge above the heading and one statement excerpt. Hairlines only;
+     no boxes or gradients. --showcase-pad is in viewport units, so the scene's negative margin
+     matches the sheet's padding exactly. */
+  .showcase {
+    --showcase-pad: clamp(2.5rem, 6svw, 5rem);
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    container-type: inline-size;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    gap: var(--space-8);
+    padding: var(--showcase-pad);
+    background: var(--color-surface-sunken);
+    box-shadow: inset 1px 0 0 var(--color-ink-a08);
+  }
+
+  /* Centred in the space the heading and statement leave. */
+  .showcase > .landing-art {
+    margin-inline: calc(-1 * var(--showcase-pad));
+    margin-block: auto;
+  }
+
+  /* Heading and statement: one 34rem column, centred under the scene beside sign-in. */
+  .showcase h2 {
+    align-self: center;
+    width: min(100%, 34rem);
+    font-size: clamp(2.25rem, 5.5cqi, 3.5rem);
+    font-weight: var(--font-weight-bold);
+    letter-spacing: var(--tracking-display);
+    line-height: var(--line-height-tight);
+  }
+
+  /* A bank-statement excerpt: rules, tabular amounts, a double rule above the total. */
+  .statement {
+    display: grid;
+    align-self: center;
+    width: min(100%, 34rem);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .statement-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 6.5rem minmax(7.5rem, auto);
+    gap: var(--space-4);
+    align-items: baseline;
+    padding: var(--space-3) 0;
+    border-top: 1px solid var(--color-ink-a08);
+    color: var(--color-ink);
+  }
+
+  .statement-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+    border-top-color: var(--color-ink-a24);
+    font-size: var(--text-xs);
+    color: var(--color-ink-subtle);
+  }
+
+  .statement-amount {
+    text-align: right;
+  }
+
+  .statement-state {
+    font-size: var(--text-xs);
+    color: var(--color-accent-ink);
+  }
+
+  .statement-state.is-done {
+    color: var(--color-success);
+  }
+
+  .statement-total {
+    border-top: 3px double var(--color-ink-a24);
+    font-weight: var(--font-weight-bold);
+  }
+
+  /* Responsive ----------------------------------------------------------------------------- */
+  @media (max-width: 78rem) {
+    .inspector {
+      position: static;
+      max-height: none;
+      overflow: visible;
+    }
+  }
+
+  @media (max-width: 60rem) {
+    .landing {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .signin {
+      position: static;
+      min-height: 0;
+      max-height: none;
+      overflow: visible;
+      padding-inline: clamp(1.5rem, 5vw, 4rem);
+    }
+
+    .showcase h2,
+    .statement {
+      align-self: flex-start;
+    }
+
+    .signin-body {
+      margin: 0;
+      padding: var(--space-12) 0 var(--space-10);
+    }
+  }
+
+  /* Phones: a compact header with a menu (local_pulse), actions under the balance. -------- */
+  @media (max-width: 54rem) {
+    /* Scrolled-to and focused content stops below the sticky header, never under it. */
+    html {
+      scroll-padding-top: var(--header-space, var(--layout-header-height));
+    }
+
+    .app {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto 1fr;
+    }
+
+    .sidebar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: grid;
+      align-content: start;
+      gap: 0;
+      height: auto;
+      padding: 0;
+      overflow: visible;
+      border-right: 0;
+      background: var(--color-canvas);
+      box-shadow: inset 0 -1px 0 var(--color-ink-a08);
+      transition: border-radius var(--duration-normal) var(--ease-out-expo);
+    }
+
+    .sidebar[data-open='true'] {
+      background: var(--color-surface);
+      box-shadow:
+        inset 0 -1px 0 var(--color-ink-a08),
+        var(--shadow-md);
+    }
+
+    .sidebar-bar {
+      min-height: var(--layout-header-height);
+      padding: 0 var(--space-2) 0 var(--space-4);
+    }
+
+    .brand {
+      padding: 0;
+    }
+
+    .menu-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 2.75rem;
+      height: 2.75rem;
+      border: 0;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--color-ink-muted);
+      cursor: pointer;
+    }
+
+    .menu-toggle:hover {
+      color: var(--color-ink);
+    }
+
+    /* Collapsed menu: zero rows and hidden from the accessibility tree until opened. */
+    .sidebar-menu {
+      display: grid;
+      grid-template-rows: 0fr;
+      visibility: hidden;
+      transition:
+        grid-template-rows var(--duration-normal) var(--ease-out-expo),
+        visibility 0s linear var(--duration-normal);
+    }
+
+    .sidebar[data-open='true'] .sidebar-menu {
+      grid-template-rows: 1fr;
+      visibility: visible;
+      transition:
+        grid-template-rows var(--duration-normal) var(--ease-out-expo),
+        visibility 0s;
+    }
+
+    .address-line-lg .address {
+      max-width: 22ch;
+    }
+
+    /* Phone-sized layouts: every control a comfortable 44px, whatever the pointer reports. */
+    .nav-item,
+    .btn:not(.btn-link, .btn-square),
+    .tab {
+      min-height: var(--control-height-lg);
+    }
+
+    /* A choice closes the menu at once, so the chosen view scrolls into its final layout. */
+    .sidebar[data-instant] .sidebar-menu {
+      transition: none;
+    }
+
+    .sidebar-menu-inner {
+      min-height: 0;
+      overflow: hidden;
+      gap: var(--space-4);
+      padding: 0 var(--space-4);
+    }
+
+    .sidebar[data-open='true'] .sidebar-menu-inner {
+      max-height: calc(100dvh - var(--layout-header-height));
+      overflow-y: auto;
+      padding-bottom: var(--space-5);
+    }
+
+    /* The open menu backdrop: the page behind does not scroll, and a tap on it closes the menu. */
+    .menu-backdrop {
+      display: block;
+      position: fixed;
+      inset: 0;
+      z-index: 19;
+      background: var(--color-scrim);
+    }
+
+    html.menu-open {
+      overflow: hidden;
+    }
+
+    .sidebar-foot {
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      padding: var(--space-4) 0 0;
+    }
+
+    /* The foot has no side padding here, so its controls sit flush like the navigation items. */
+    .sidebar-foot .btn {
+      margin-inline: 0;
+    }
+
+    .main-panel {
+      padding: 0 var(--space-4) var(--space-12);
+    }
+
+    .topbar {
+      min-height: 0;
+      padding-top: var(--space-5);
+    }
+
+    .topbar h1 {
+      font-size: var(--text-lg);
+    }
+
+    .sync .muted {
+      display: none;
+    }
+
+    .stack {
+      gap: var(--space-6);
+    }
+
+    .balance-amount {
+      font-size: var(--text-3xl);
+    }
+
+    .quick-actions {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--space-2);
+      margin-top: var(--space-3);
+    }
+
+    .quick-hint {
+      display: block;
+      font-size: var(--text-2xs);
+      color: var(--color-ink-subtle);
+    }
+
+    .card {
+      padding: var(--space-5);
+    }
+
+    .fact {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .fact dd {
+      text-align: left;
+    }
+
+    .fact dd + dd {
+      grid-column: 1;
+    }
+
+    /* Keep long identifiers on one line. A touch reader can pan an elided value to its end. */
+    .receipt .hex,
+    .checkout .hex,
+    .activity-peer .hex {
+      overflow-x: auto;
+    }
+
+    /* The receipt keeps its statement lines on phones; values wrap under their label, right. */
+    .receipt .fact dd {
+      text-align: right;
+    }
+
+    .receipt {
+      padding-inline: var(--space-4);
+    }
+
+    /* The two activity tabs share the row in equal halves instead of stacking. */
+    .tabs-fill {
+      display: grid;
+      grid-auto-columns: minmax(0, 1fr);
+      grid-auto-flow: column;
+    }
+
+    .tabs-fill .tab {
+      justify-content: center;
+      padding-inline: var(--space-2);
+      text-align: center;
+      white-space: normal;
+    }
+
+    .activity-row {
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .activity-end {
+      grid-column: 2;
+      justify-items: start;
+    }
+
+    /* Signed out, one screen: sign-in on top, and the scene as the backdrop filling the rest on
+       the page's own ground, its ground line at the bottom (it pans; landing-art.css). On short
+       screens it keeps 12rem and the page scrolls. The statement goes; the heading stays for
+       screen readers (the sr-only clip). */
+    .landing {
+      grid-template-rows: auto minmax(12rem, 1fr);
+    }
+
+    .signin {
+      padding-block: var(--space-6) var(--space-2);
+    }
+
+    .signin-body {
+      padding: var(--space-8) 0 var(--space-4);
+    }
+
+    .showcase {
+      gap: 0;
+      min-height: 0;
+      padding: 0 0 var(--space-4);
+      background: var(--color-canvas);
+      box-shadow: none;
+    }
+
+    .showcase > .landing-art {
+      display: flex;
+      flex: 1 1 0;
+      align-items: flex-end;
+      min-height: 0;
+      margin: 0;
+    }
+
+    .showcase h2 {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .statement {
+      display: none;
+    }
+  }
+}

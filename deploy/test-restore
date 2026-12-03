@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Dedicated isolated recovery host. Only start an existing physical snapshot clone; no initdb.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${OPERATION_ID:?set existing deposit UUID}" "${EXPECTED_PROOF:?set independent fingerprint}"
+: "${EXPECTED_CASH_CENTS:?set independent net posted cash as of snapshot}"
+: "${EXPECTED_MOVEMENTS_SHA256:?set independent bank statement digest as of snapshot}"
+: "${EXPECTED_REPORT_SHA256:?set independent projected report cut digest}"
+[[ $EXPECTED_MOVEMENTS_SHA256 =~ ^[0-9a-f]{64}$ && $EXPECTED_REPORT_SHA256 =~ ^[0-9a-f]{64}$ ]]
+[[ $EXPECTED_CASH_CENTS =~ ^(0|[1-9][0-9]{0,6})$ && $EXPECTED_PROOF =~ ^[0-9a-f]{64}$ ]]
+[[ $OPERATION_ID =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+[[ ! -e /run/demousd && ! -e /srv/demousd/postgres ]]
+bash deploy/volume restore
+data=/srv/demousd-restore/postgres
+source deploy/pg-directory
+pg_existing "$data"
+engine() { docker --host unix:///var/run/docker.sock "$@"; }
+# A stopped signer with a restart policy is not isolated. Require a clean dedicated engine,
+# including exited containers; a daemon error must not be mistaken for an empty list.
+containers=$(engine ps -aq)
+[[ -z $containers ]]
+action=${1:-verify}
+[[ $# -le 1 && ( $action == verify || $action == page || $action == sheet ) ]]
+# A quiescent verified clone only. No app mounts, public listener or DB TCP network, even for
+# replay. The client container can authenticate only as service via an isolated local socket.
+extra=(); settings=(); socket=/tmp; tmp=''; cid=''
+cleanup() {
+  if [[ -n $cid ]]; then engine stop --time 60 "$cid" >/dev/null && engine rm "$cid" >/dev/null; fi
+  if [[ -n $tmp ]]; then rm -rf -- "$tmp"; fi
+}
+trap cleanup EXIT
+if [[ $action != verify ]]; then
+  : "${RP_ID:?set release RP}" "${RELEASE_ID:?set verified local image tag}"
+  [[ $RELEASE_ID =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$ ]]
+  [[ $EUID == 0 && $(findmnt -nro FSTYPE --target /run) == tmpfs ]]
+  tmp=$(mktemp -d /run/demousd-replay.XXXXXXXX); socket=/recovery
+  install -d -o 999 -g 999 -m 0755 "$tmp/socket"
+  printf 'local demousd postgres peer\nlocal demousd service peer map=clone\n' > "$tmp/hba"
+  printf 'clone nobody service\n' > "$tmp/ident"
+  chmod 0444 "$tmp/hba" "$tmp/ident"
+  extra=(-v "$tmp/socket:$socket" -v "$tmp/hba:/hba:ro" -v "$tmp/ident:/ident:ro")
+  settings=(-c hba_file=/hba -c ident_file=/ident)
+fi
+name=demousd-restore-$$
+cid=$(engine run -d --pull never --network none --log-driver none --restart no \
+  --name "$name" --user postgres --cap-drop ALL --security-opt no-new-privileges \
+  --memory 1g --cpus 1 --pids-limit 128 --ulimit core=0 --read-only \
+  "${extra[@]}" --tmpfs /tmp:rw,nosuid,nodev,size=16m --entrypoint postgres \
+  --mount "type=bind,source=$data,target=/var/lib/postgresql" postgres:18.7-trixie \
+  -D /var/lib/postgresql/18/docker -c listen_addresses= -c unix_socket_directories="$socket" \
+  "${settings[@]}" \
+  -c archive_mode=off -c restore_command= -c primary_conninfo= -c default_transaction_read_only=on)
+for ((n=0; n<60; n++)); do
+  if engine exec "$cid" pg_isready -qh "$socket" -d demousd; then break; fi
+  sleep 1
+done
+sql() {
+  engine exec -i -e PGOPTIONS='-c statement_timeout=30s' "$cid" timeout 120 \
+    psql -h "$socket" -XqAt -v ON_ERROR_STOP=1 -d demousd \
+    -v operation_id="$OPERATION_ID"
+}
+[[ $(sql < deploy/proof.sql) == "$EXPECTED_PROOF" ]]
+statement=$(sql < deploy/movements.sql | sha256sum)
+[[ ${statement%% *} == "$EXPECTED_MOVEMENTS_SHA256" ]]
+cash=$(sql <<'SQL'
+SELECT p.cents FROM ledger.cash_position p WHERE p.singleton
+  AND p.cents=(SELECT sum(delta_cents) FROM ledger.cash_movements)
+  AND p.cents=(SELECT sum(CASE WHEN kind='redemption' THEN -cents ELSE cents END)
+    FROM ledger.bank_movements);
+SQL
+)
+[[ $cash == "$EXPECTED_CASH_CENTS" ]]
+report=$(sql < deploy/report-cut.sql | sha256sum)
+[[ ${report%% *} == "$EXPECTED_REPORT_SHA256" ]]
+if [[ $action != verify ]]; then
+  # Dedicated restore host: firewall the client bridge to DNS and the reviewed read RPC only.
+  # No keys, credentials, ledger files or Docker socket enter this process.
+  engine run --rm --pull never --log-driver none --read-only --user 65534:65534 \
+    --cap-drop ALL --security-opt no-new-privileges --ulimit core=0 --pids-limit 64 \
+    --memory 768m --cpus 1 --tmpfs /tmp:size=64m,nosuid,nodev \
+    -v "$tmp/socket:$socket:ro" -v /etc/demousd/public:/run/deployment:ro \
+    -e RP_ID="$RP_ID" -e ORIGIN="https://$RP_ID" -e MANIFEST_PATH=/run/deployment/moderato.json \
+    -e DEMOUSD_ROLE_CHECKPOINT_SHA256="${DEMOUSD_ROLE_CHECKPOINT_SHA256:-}" \
+    --entrypoint timeout "demousd-app:$RELEASE_ID" 150 node --import tsx deploy/runtime/recover.ts \
+    "$action"
+  after=$(sql < deploy/report-cut.sql | sha256sum)
+  printf 'Verified clone step: %s; resulting cut SHA-256: %s\n' "$action" "${after%% *}"
+fi
+printf '%s\n' 'Clone verification finished. No signer started. No authority to resume signing.'

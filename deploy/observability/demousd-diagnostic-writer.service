@@ -1,0 +1,16 @@
+[Unit]
+Description=Refresh only the demousd diagnostic writer session
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/demousd/diagnostics.env
+ExecStart=/bin/bash /opt/demousd/deploy/observability/refresh-writer
+TimeoutStartSec=25
+LimitCORE=0
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/run/demousd-diagnostic-writer
+StandardOutput=null
+StandardError=null

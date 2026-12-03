@@ -1,0 +1,48 @@
+{
+  "name": "tempo-stablecoin-stack",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx server/main/index.ts",
+    "check": "python3 -I -B tools/ci/check.py",
+    "prepare": "git config core.hooksPath .githooks 2>/dev/null || true",
+    "build": "vite build web",
+    "benchmark:wallet": "node --import tsx tools/performance/wallet.ts",
+    "seed:corporate": "tsx server/main/index.ts seed",
+    "sim": "node --import tsx sim/cli.ts",
+    "sim:sweep": "python3 -I -B tools/ci/check.py --sweep --no-cache",
+    "test:finality": "node --import tsx --test 'integration/*.test.ts'",
+    "test": "node --import tsx --test \"**/*.test.ts\"",
+    "typecheck": "python3 -I -B tools/ci/check.py --typecheck",
+    "recovery:browser": "node --import tsx tools/replay/chromium.ts",
+    "recovery:live": "node --import tsx tools/replay/live.ts",
+    "test:postgres": "test -n \"$DATABASE_URL\" && npm run test:database",
+    "lint": "oxlint --deny-warnings .",
+    "test:database": "node --import tsx --test \"**/*.database.test.ts\""
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.9",
+    "@simplewebauthn/server": "14.1.0",
+    "hono": "4.13.19",
+    "ox": "1.8.18",
+    "pg": "8.23.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "viem": "2.58.0"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.0",
+    "@electric-sql/pglite": "0.5.16",
+    "@playwright/test": "1.65.1",
+    "@types/node": "24.19.2",
+    "@types/pg": "8.23.1",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "fast-check": "4.10.3",
+    "oxlint": "1.94.0",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vite": "8.3.8"
+  }
+}

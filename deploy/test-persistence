@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Maintenance window only; use a quiescent installation and a verified pre-replacement snapshot.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${OPERATION_ID:?set existing finalized user deposit UUID}" "${EXPECTED_PROOF:?set prior proof}"
+[[ $OPERATION_ID =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+[[ $EXPECTED_PROOF =~ ^[0-9a-f]{64}$ ]]
+bash deploy/volume live
+bash deploy/validate
+compose() { bash deploy/compose "$@"; }
+proof() {
+  compose exec -T -u postgres db psql -XqAt -v ON_ERROR_STOP=1 -d demousd \
+    -v operation_id="$OPERATION_ID" < deploy/proof.sql
+}
+[[ $(proof) == "$EXPECTED_PROOF" ]]
+app=$(compose ps -q app); db=$(compose ps -q db)
+[[ -n $app && -n $db ]]
+compose stop proxy app
+compose up --no-build --pull never --force-recreate --wait --wait-timeout 90 db
+compose up --no-build --pull never --wait --wait-timeout 200 --no-deps --force-recreate app
+[[ $(compose ps -q db) != "$db" && $(compose ps -q app) != "$app" ]]
+[[ $(proof) == "$EXPECTED_PROOF" ]]
+compose up --no-build --pull never --wait --wait-timeout 30 proxy
+printf '%s\n' 'Replacement preserved the selected binding, operation and finalized receipt.'

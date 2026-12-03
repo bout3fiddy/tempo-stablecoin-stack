@@ -1,0 +1,41 @@
+# Same release source and lockfile as the app; no deployment secrets or ledger image layers.
+FROM node:24.14.0-bookworm-slim AS dependencies
+WORKDIR /build
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+
+FROM dependencies AS build
+COPY shared ./shared
+COPY chain ./chain
+COPY server ./server
+# The composition entry is a required build input. Never substitute the app, a dummy handler or
+# an entry selected at runtime. A source shipment without the composed authority is not an image.
+RUN --network=none node_modules/.bin/esbuild server/recovery-runtime/main.ts \
+    --bundle --platform=node --target=node24 --format=esm --packages=external \
+    --outfile=authority.mjs
+RUN --network=none npm prune --offline --omit=dev --ignore-scripts --no-audit --no-fund
+
+FROM node:24.14.0-bookworm-slim
+WORKDIR /opt/recovery
+ENV NODE_ENV=production
+COPY --from=build /build/node_modules ./node_modules
+COPY --from=build /build/authority.mjs ./authority.mjs
+# The bundled readers resolve public migration SQL beside authority.mjs. Source tarballs can
+# have owner-only modes; do not inherit those modes for the root-owned runtime assets.
+COPY --chmod=0444 --from=build /build/server/recovery-store/001-journal.sql ./001-journal.sql
+COPY --chmod=0444 --from=build /build/server/recovery-service/operations.sql ./operations.sql
+COPY --chmod=0444 --from=build /build/server/recovery-promotion/journal.sql ./journal.sql
+COPY --chmod=0444 --from=build /build/server/recovery-promotion/timing.sql ./timing.sql
+COPY --chmod=0444 --from=build /build/server/recovery-store/intent-lapse.sql ./intent-lapse.sql
+COPY --chmod=0444 --from=build /build/server/recovery-store/intent-veto.sql ./intent-veto.sql
+COPY --chmod=0444 --from=build /build/server/recovery-service/operation-lapse.sql \
+  ./operation-lapse.sql
+COPY --chmod=0444 --from=build /build/server/recovery-promotion/promotion-lapse.sql \
+  ./promotion-lapse.sql
+COPY --chmod=0444 --from=build /build/server/recovery-service/outflow-lane.sql ./outflow-lane.sql
+USER 1000:1000
+RUN --network=none test -r authority.mjs && test -r 001-journal.sql && test -r operations.sql \
+    && test -r journal.sql && test -r timing.sql && test -r intent-lapse.sql \
+    && test -r intent-veto.sql \
+    && test -r operation-lapse.sql && test -r promotion-lapse.sql && test -r outflow-lane.sql
+ENTRYPOINT ["node", "--disable-proto=throw", "--max-old-space-size=384", "authority.mjs"]

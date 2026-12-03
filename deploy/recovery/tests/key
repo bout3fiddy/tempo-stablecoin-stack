@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# CLI-to-SSM replay. Return a public SPKI for the right instance and a DER challenge from a
+# different disposable key. No resource, mail, DB, signer permission or real SSM credentials.
+# Then pass the challenge and run the actual delivery-isolation probe payload against a fake AWS
+# CLI: a notice set the runtime would refuse, or a host that can inject an event, stops rollout.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export RUN_DIR=$work/run run=demousd-staging-c6b558f7f4aad4c4 account=824648489183
+export edge=i-00000000000000001 authority=i-00000000000000002
+export edge_root=$work/edge probe_dir=$work/probe
+mkdir -p "$edge_root/tls/routes" "$edge_root/source/deploy" "$probe_dir"
+mkdir -p "$work/bin" "$RUN_DIR/deploy-sh" "$RUN_DIR/recovery"
+printf '{}\n' > "$RUN_DIR/run.json"
+jq -n --arg a "$account" '{wallet_recovery:{sender:"sender@example.org",
+  private_cidrs:["10.12.16.0/24","10.12.17.0/24"],key_admin_arn:("arn:aws:iam::"+$a+
+  ":role/operator")}}' > "$RUN_DIR/staging.tfvars.json"
+jq -n --arg run "$run" --arg a "$account" --arg i "$edge" '{run_id:$run, account_id:$a,
+  region:"eu-north-1", phase:"active", instance_ids:[$i], restore_volume_ids:[]}' \
+  > "$RUN_DIR/deploy-sh/inventory.json"
+for k in first wrong; do
+  openssl ecparam -name secp256k1 -genkey -noout -out "$work/$k.key"
+done
+export SPKI DER
+SPKI=$(openssl pkey -in "$work/first.key" -pubout -outform DER | openssl base64 -A)
+DER=$(printf %s 'demoUSD:deployment:wallet-recovery:v1' |
+  openssl dgst -sha256 -sign "$work/wrong.key" | openssl base64 -A)
+GOOD_DER=$(printf %s 'demoUSD:deployment:wallet-recovery:v1' |
+  openssl dgst -sha256 -sign "$work/first.key" | openssl base64 -A)
+openssl pkey -in "$work/first.key" -pubout > "$RUN_DIR/recovery/rds-ca.pem"
+export RECOVERY_RDS_CA_SHA256
+RECOVERY_RDS_CA_SHA256=$(shasum -a 256 "$RUN_DIR/recovery/rds-ca.pem" | cut -d' ' -f1)
+cat > "$work/bin/terraform" <<'TF'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+  *' output -json inventory') cat "$RUN_DIR/deploy-sh/inventory.json" ;;
+  *' output -json wallet_recovery') jq -n --arg i "$authority" --arg a "$account" '{instance_id:$i,
+    private_ip:"10.12.16.2",private_cidrs:["10.12.16.0/24","10.12.17.0/24"],
+    key_admin_arn:("arn:aws:iam::"+$a+":role/operator"),
+    delivery_topic_arn:("arn:aws:sns:eu-north-1:"+$a+":run-recovery-delivery"),
+    env:{AWS_REGION:"eu-north-1",RP_ID:"demousd.example",
+    ORIGIN:"https://demousd.example",
+    PGDATABASE:"demousd_recovery",PGPORT:"5432",PGUSER:"recovery_service",PGSSLMODE:"verify-full",
+    PGHOST:"test.eu-north-1.rds.amazonaws.com", RECOVERY_DB_RESOURCE_ID:"db-ABC",
+    RECOVERY_PERIOD_SECONDS:"20", RECOVERY_SES_CONFIGURATION_SET:"run-recovery-notice",
+    RECOVERY_DELIVERY_QUEUE_URL:("https://sqs.eu-north-1.amazonaws.com/"+$a+
+    "/run-recovery-delivery"),
+    RECOVERY_SES_FROM:"sender@example.org",RECOVERY_KMS_KEY_ARN:("arn:aws:kms:eu-north-1:"+$a+
+    ":key/00000000-0000-0000-0000-000000000000")}} | '"${OUTPUT_FAULT:-.}" ;;
+  *) exit 1 ;;
+esac
+TF
+cat > "$work/bin/aws" <<'AWS'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+  'sts get-caller-identity --query Account --output text') echo "$account" ;;
+  *'sesv2 get-account --output json')
+    echo '{"ProductionAccessEnabled":true,"SendingEnabled":true}' ;;
+  *'sesv2 get-email-identity --email-identity example.org '*)
+    echo '{"IdentityType":"DOMAIN","VerifiedForSendingStatus":true,
+    "DkimAttributes":{"SigningEnabled":true,"Status":"SUCCESS"}}' ;;
+  *'sesv2 get-email-identity '*)
+    echo '{"IdentityType":"EMAIL_ADDRESS","VerifiedForSendingStatus":true,
+    "VerificationStatus":"SUCCESS"}' ;;
+  # The authority answers None (never registered) for its first OFFLINE_POLLS polls.
+  "ssm describe-instance-information --filters Key=InstanceIds,Values=$authority "*)
+    polls=$(($(cat "$probe_dir/ssm-polls" 2>/dev/null || echo 0) + 1))
+    echo "$polls" > "$probe_dir/ssm-polls"
+    if ((polls <= ${OFFLINE_POLLS:-0})); then echo None; else echo Online; fi ;;
+  'ssm describe-instance-information '*) echo Online ;;
+  "ec2 describe-instance-status --instance-ids $authority --include-all-instances "*)
+    printf 'running\tok\tok\n' ;;
+  "iam get-role-policy --role-name $run-wallet-recovery --policy-name wallet-recovery-session "*)
+    [[ ${SESSION_POLICY:-present} == present ]] || { echo 'NoSuchEntity' >&2; exit 254; }
+    echo wallet-recovery-session ;;
+  'sesv2 get-configuration-set-event-destinations --configuration-set-name run-recovery-notice '*)
+    echo "{\"EventDestinations\":[{\"Enabled\":${DELIVERY_ENABLED:-true},
+      \"MatchingEventTypes\":${EVENT_TYPES:-[\"DELIVERY\"]}}]}" ;;
+  'sesv2 get-configuration-set --configuration-set-name run-recovery-notice '*)
+    jq -n --arg metrics "${ENGAGEMENT:-DISABLED}" \
+      '{VdmOptions: {DashboardOptions: {EngagementMetrics: $metrics}}}' ;;
+  # Called by the probe payload itself, as the host it runs on.
+  '--region eu-north-1 sqs send-message '*|'--region eu-north-1 sns publish '*)
+    printf '%s %s\n' "$PROBE_HOST" "$3" >> "$probe_dir/log"
+    if [[ ${INJECT:-} == "$PROBE_HOST" ]]; then echo '{"MessageId":"accepted"}'; exit 0; fi
+    case $3 in
+      sqs) echo 'An error occurred (AccessDenied) when calling the SendMessage operation' >&2 ;;
+      *) echo 'An error occurred (AuthorizationError) when calling the Publish operation' >&2 ;;
+    esac
+    exit 254 ;;
+  'ssm send-command '*)
+    instance=$4
+    if [[ $instance == "$authority" ]]; then echo "$instance" >> "$probe_dir/sent"; fi
+    while [[ $1 != --parameters ]]; do shift; done
+    code=$(jq -er '.commands[0]' <<< "$2" | sed -E 's/^.*&& echo ([A-Za-z0-9+/=]+) \|.*$/\1/' |
+      openssl base64 -A -d)
+    case "$instance:$code" in
+      "$authority:"*'kms get-public-key'*) echo SPKI ;;
+      "$authority:"*'demoUSD:deployment:wallet-recovery:v1'*'kms sign'*) echo DER ;;
+      "$edge:"*'sqs send-message'* | "$authority:"*'sqs send-message'*)
+        # Run the actual probe payload after the shared host prelude, as that host.
+        code=${code#*'host.env; set +a; fi'}
+        rc=0
+        (export W=$probe_dir PROBE_HOST=$instance; bash -euo pipefail -c "$code") \
+          > "$probe_dir/$instance.out" 2>&1 || rc=$?
+        echo "$rc" > "$probe_dir/$instance.rc"
+        echo probe ;;
+      "$edge:"*'rm -f "$dir/routes/api.caddy"'*)
+        # Run the actual withdrawal payload against a disposable edge filesystem. Inject a
+        # Docker stop failure; a retained imported route must remain identifiable on retry.
+        code=${code#*dir=/srv/demousd/tls/wallet-recovery}
+        code=${code//\/opt\/demousd/$edge_root\/source}
+        (set -e; dir=$edge_root/tls; eval "$code") >&2
+        echo closed ;;
+      *) exit 1 ;;
+    esac ;;
+  'ssm get-command-invocation '*)
+    # An agent that went offline after registering never picks the command up.
+    if [[ ${UNDELIVERED:-} == "$6" ]]; then
+      echo "$6" >> "$probe_dir/undelivered"
+      echo '{"Status":"Pending","ResponseCode":-1}'
+      exit 0
+    fi
+    case "$4:$6" in
+      "SPKI:$authority") reply=$SPKI ;;
+      "DER:$authority") reply=$DER ;;
+      "closed:$edge") reply='' ;;
+      "probe:$edge" | "probe:$authority")
+        reply=$(cat "$probe_dir/$6.out")
+        if [[ $(cat "$probe_dir/$6.rc") != 0 ]]; then
+          jq -n --arg reply "$reply" \
+            '{Status:"Failed", ResponseCode:1, StandardOutputContent:$reply}'
+          exit 0
+        fi ;;
+      *) exit 1 ;;
+    esac
+    jq -n --arg reply "$reply" '{Status:"Success", ResponseCode:0, StandardOutputContent:$reply}' ;;
+  *) exit 1 ;;
+esac
+AWS
+cat > "$work/bin/docker" <<'DOCKER'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+  'ps -q --filter name=^/demousd-proxy-1$') echo fixture-proxy ;;
+  'stop -t 5 fixture-proxy') [[ ${STOP_FAULT:-} != 1 ]] ;;
+  *) exit 1 ;;
+esac
+DOCKER
+printf 'test "$*" = "up -d --no-deps --no-build --pull never --force-recreate proxy"\n' \
+  > "$edge_root/source/deploy/compose"
+chmod +x "$work/bin/"*
+export PATH="$work/bin:$PATH" RECOVERY_EXPECTED_SIGNER
+RECOVERY_EXPECTED_SIGNER=$(./deploy.sh recovery-key)
+[[ $RECOVERY_EXPECTED_SIGNER =~ ^0x04[0-9a-f]{128}$ ]]
+inputs=$RUN_DIR/staging.tfvars.json
+cp "$inputs" "$work/initial.json"
+for mismatch in 'del(.key_admin_arn)' '.key_admin_arn += "-new"' '.private_cidrs |= reverse' \
+  '.recovery_period_seconds = 30' '.recovery_period_seconds = "20"'; do
+  jq ".wallet_recovery |= ($mismatch)" "$work/initial.json" > "$inputs"
+  if ./deploy.sh recovery-key >"$work/result" 2>&1; then
+    echo 'Used a recovery host from different deployment inputs.' >&2; exit 1
+  fi
+  grep -Fq 'unexpected recovery outputs' "$work/result"
+done
+cp "$work/initial.json" "$inputs"
+if RECOVERY_RDS_CA_SHA256=wrong ./deploy.sh recovery-db >"$work/result" 2>&1; then exit 1; fi
+grep -Fq 'supply the pinned Stockholm RDS CA' "$work/result"
+route=$edge_root/tls/routes/api.caddy
+echo reverse_proxy > "$route"
+if STOP_FAULT=1 ./deploy.sh recovery >"$work/result" 2>&1; then exit 1; fi
+[[ -f $route ]] || { echo 'Lost live route before the proxy stopped.' >&2; exit 1; }
+if ./deploy.sh recovery >"$work/result" 2>&1; then exit 1; fi
+[[ ! -f $route ]]
+grep -Fq 'authority failed the public signing challenge' "$work/result" || {
+  cat "$work/result"; exit 1
+}
+
+# production.ts needs both delivery coordinates in the forms mail.ts accepts, for this account.
+for fault in 'del(.env.RECOVERY_DELIVERY_QUEUE_URL)' 'del(.env.RECOVERY_SES_CONFIGURATION_SET)' \
+  '.env.RECOVERY_DELIVERY_QUEUE_URL |= sub("824648489183"; "111111111111")' \
+  '.env.RECOVERY_SES_CONFIGURATION_SET = "tracked set"' 'del(.delivery_topic_arn)' \
+  '.demo_inbox = {}'; do
+  if OUTPUT_FAULT=$fault ./deploy.sh recovery-key >"$work/result" 2>&1; then
+    echo "Accepted recovery outputs after $fault" >&2; exit 1
+  fi
+  grep -Fq 'unexpected recovery outputs' "$work/result" || { cat "$work/result"; exit 1; }
+done
+
+# The signing challenge passes from here on.
+export DER=$GOOD_DER
+refuses_delivery() { # refuses_delivery MESSAGE [NAME=VALUE...]
+  local message=$1
+  shift
+  if env "$@" ./deploy.sh recovery >"$work/result" 2>&1; then
+    echo 'Deploy unexpectedly succeeded' >&2; exit 1
+  fi
+  grep -Fq "$message" "$work/result" || { cat "$work/result"; exit 1; }
+}
+
+# A notice set the runtime would refuse stops the rollout before any host is probed.
+refuses_delivery 'must publish untracked Delivery events' 'EVENT_TYPES=["DELIVERY","OPEN"]'
+refuses_delivery 'must publish untracked Delivery events' 'EVENT_TYPES=["DELIVERY","CLICK"]'
+refuses_delivery 'must publish untracked Delivery events' 'EVENT_TYPES=["BOUNCE"]'
+refuses_delivery 'must publish untracked Delivery events' DELIVERY_ENABLED=false
+refuses_delivery 'must disable engagement tracking' ENGAGEMENT=ENABLED
+[[ ! -e $probe_dir/log ]] || { echo 'Probed hosts for a refused notice set.' >&2; exit 1; }
+
+# Fault injection: either host accepting a forged event stops the rollout.
+refuses_delivery "host $edge can inject recovery delivery events" "INJECT=$edge"
+refuses_delivery "host $authority can inject recovery delivery events" "INJECT=$authority"
+
+# Positive control: both hosts are refused by the queue and the topic, so the rollout continues
+# past delivery isolation to the image build, which this replay does not serve.
+rm -f "$probe_dir/log"
+if ./deploy.sh recovery >"$work/result" 2>&1; then
+  echo 'Deploy unexpectedly succeeded' >&2; exit 1
+fi
+if grep -Eq 'inject|notice set|delivery isolation|signing challenge' "$work/result"; then
+  cat "$work/result"; exit 1
+fi
+expected=$(printf '%s\n' "$edge sqs" "$edge sns" "$authority sqs" "$authority sns")
+[[ $(cat "$probe_dir/log") == "$expected" ]] || { cat "$probe_dir/log"; exit 1; }
+
+# --- Authority readiness over SSM ---------------------------------------------------------------
+
+# The live authority booted before its role could register and never appeared in SSM. Every
+# command that reaches it waits a bounded 30 polls, explains the cause and sends it nothing. A
+# recording sleep keeps the replay fast; the poll count, not the clock, is the bound under test.
+fast=$work/fast-clock
+mkdir -p "$fast"
+printf '#!/usr/bin/env bash\necho "$*" >> "%s/sleeps"\n' "$probe_dir" > "$fast/sleep"
+chmod +x "$fast/sleep"
+reset_ssm() { rm -f "$probe_dir/ssm-polls" "$probe_dir/sleeps" "$probe_dir/sent"; }
+authority_offline() { # authority_offline COMMAND MESSAGE [NAME=VALUE...]
+  local command=$1 message=$2
+  shift 2
+  reset_ssm
+  if env PATH="$fast:$PATH" OFFLINE_POLLS=1000 "$@" ./deploy.sh "$command" >"$work/result" 2>&1
+  then
+    echo "$command used an authority that is not in SSM" >&2; exit 1
+  fi
+  grep -Fq "$message" "$work/result" || { cat "$work/result"; exit 1; }
+  grep -Fq 'waiting up to 300s for authority' "$work/result" || { cat "$work/result"; exit 1; }
+  [[ $(cat "$probe_dir/ssm-polls") == 30 && $(grep -cx 10 "$probe_dir/sleeps") == 29 ]] || {
+    echo "$command did not poll SSM exactly 30 times, 10 s apart" >&2; exit 1
+  }
+  [[ ! -e $probe_dir/sent ]] || { echo "$command sent a command to an offline host" >&2; exit 1; }
+}
+never_registered="authority never registered with SSM; reboot $authority"
+authority_offline recovery-key "$never_registered"
+grep -Fq "EC2 running ok ok, SSM None, session policy wallet-recovery-session" "$work/result"
+authority_offline recovery-db "$never_registered"
+authority_offline recovery "$never_registered"
+authority_offline recovery-key 'the authority role cannot register with SSM' SESSION_POLICY=missing
+
+# Recovery: the agent registers within the bound and the same signer is read once it is online.
+reset_ssm
+signer=$(PATH="$fast:$PATH" OFFLINE_POLLS=3 ./deploy.sh recovery-key 2>"$work/result")
+[[ $signer == "$RECOVERY_EXPECTED_SIGNER" && $(cat "$probe_dir/ssm-polls") == 4 ]] || {
+  cat "$work/result"; exit 1
+}
+
+# An agent lost after the readiness check: the undelivered command stops after its bound.
+rm -f "$probe_dir/undelivered"
+if PATH="$fast:$PATH" UNDELIVERED=$authority ./deploy.sh recovery-key >"$work/result" 2>&1; then
+  echo 'Read a signer from an undelivered command' >&2; exit 1
+fi
+grep -Fq "SSM never delivered command SPKI to $authority" "$work/result" || {
+  cat "$work/result"; exit 1
+}
+[[ $(wc -l < "$probe_dir/undelivered") -eq 300 ]] || {
+  echo 'Unbounded undelivered wait' >&2; exit 1
+}

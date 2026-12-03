@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Deterministic AWS text records; no disks or AWS requests.
+set -euo pipefail
+source "$(dirname "$0")/volume-metadata"
+# Optional offline integration: supply a Python interpreter with the AWS CLI's JMESPath and
+# text formatter installed to exercise the production query against raw describe-volumes shapes.
+if [[ $# == 1 ]]; then
+  "$1" - "$volume_query" <<'PY'
+import io
+import sys
+
+import jmespath
+from awscli.text import format_text
+
+for snapshot in (None, '', 'snap-01234567'):
+    record = dict(Encrypted=True, MultiAttachEnabled=False, Attachments=[dict(State='attached')])
+    if snapshot is not None:
+        record['SnapshotId'] = snapshot
+    out = io.StringIO()
+    format_text(jmespath.search(sys.argv[1], dict(Volumes=[record])), out)
+    if out.getvalue() != 'True\t' + (snapshot or 'unseeded') + '\tattached\tFalse\n':
+        raise SystemExit('unexpected volume projection')
+PY
+fi
+unseeded=$'True\tunseeded\tattached\tFalse'
+clone=$'True\tsnap-01234567\tattached\tFalse'
+volume_metadata_ok live "$unseeded"
+volume_metadata_ok live "$clone"
+volume_metadata_ok restore "$clone" snap-01234567
+reject() { if volume_metadata_ok "$@"; then exit 1; fi; }
+reject restore "$unseeded" snap-01234567
+reject restore "$clone" snap-12345678
+for bad in $'True\t\tattached\tFalse' $'False\tunseeded\tattached\tFalse' \
+    $'True\tunseeded\tdetached\tFalse' $'True\tunseeded\tattached\tTrue' "$clone"$'\textra' \
+    "$clone"$'\n'"$clone"; do
+  reject live "$bad"
+done

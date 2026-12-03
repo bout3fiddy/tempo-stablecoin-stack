@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Run with bash from this checkout: bash deploy/recovery/tests/wallet-start. No AWS, SSM or daemon.
+# The operator's actual wallet startup payload (recovery_wallet_start) runs as SSM runs it: a fresh
+# environment under bash strict mode. It invokes the actual deploy/recovery/wallet-start and
+# wallet-compose against a disposable wallet host. That host already holds a recovery session key
+# but no recovery.env, as after a start interrupted before the release settings were installed.
+# The child must receive exactly the four release settings, reuse the key and start the app.
+# Like deploy.sh's PRELUDE, the payload merges stderr into the one captured stdout. The host's
+# psql prints 7 PostgreSQL notices and Compose prints 6 Container progress lines, as observed in
+# Stockholm. The operator must still return exactly the SPKI, show that output as diagnostics, and
+# fail on a setup failure or on a recovery.env that does not pin the session key.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+opt=$work/opt etc=$work/etc
+mkdir -p "$work/bin" "$opt/deploy/recovery" "$etc/public" "$etc/recovery-bridge"
+
+# The disposable host: its /opt/demousd and /etc/demousd are directories under $work.
+for script in wallet-start wallet-compose; do
+  sed -e "s#/opt/demousd#$opt#g" -e "s#/etc/demousd#$etc#g" "deploy/recovery/$script" \
+    > "$opt/deploy/recovery/$script"
+done
+cp deploy/recovery/ledger.sql "$opt/deploy/recovery/ledger.sql"
+printf '[[ "$*" == live ]]\necho live >> "%s/volume.log"\n' "$work" > "$opt/deploy/volume"
+# bridge-return has its own Linux acceptance (tests/bridge-return); here only its place in the
+# start: after recovery.env is installed, before Compose publishes the listener.
+cat > "$opt/deploy/recovery/bridge-return" <<BRIDGE
+[[ \$# == 0 ]]
+echo "bridge \$(sed -n 's/^RECOVERY_BRIDGE_IP=//p' "$etc/recovery.env")" >> "$work/order.log"
+BRIDGE
+cat > "$opt/deploy/compose" <<COMPOSE
+echo compose >> "$work/order.log"
+printf '%s\n' "\$*" > "$work/compose.args"
+env | sed 's/=.*//' | sort > "$work/compose.names"
+for c in db-1 proxy-1 app-1; do echo " Container demousd-\$c  Running" >&2; done
+for c in db-1 proxy-1 app-1; do echo " Container demousd-\$c  Healthy" >&2; done
+# Fault injection: something rewrites the pin after the start, so the read must refuse it.
+if [[ -e $work/repin ]]; then
+  sed -i.bak 's/^RECOVERY_SESSION_SPKI=.*/RECOVERY_SESSION_SPKI=$(printf 'A%.0s' {1..59})=/' \\
+    "$etc/recovery.env"
+fi
+COMPOSE
+cat > "$work/bin/docker" <<'DOCKER'
+#!/usr/bin/env bash
+set -eu
+case "$1 $2" in
+  'exec --user') # psql reads the ledger SQL on stdin and prints notices on stderr
+    sql=$(cat)
+    [[ ! -e ${0%/bin/docker}/psql-fails ]] ||
+      { echo 'ERROR:  permission denied for schema recovery' >&2; exit 3; }
+    [[ $sql != *recovery_indexer* ]] || exit 0 # the legacy role block prints nothing
+    for i in 1 2 3 4 5 6 7; do
+      echo "psql:<stdin>:$i: NOTICE:  relation \"recovery_$i\" already exists, skipping" >&2
+    done
+    ;;
+  'ps -aq') ;; # no legacy recovery-indexer container
+  *) exit 1 ;;
+esac
+DOCKER
+chmod +x "$work/bin/docker"
+openssl genpkey -algorithm ED25519 -out "$etc/recovery-session.key" 2>/dev/null
+key_sha=$(sha256sum "$etc/recovery-session.key" | cut -d' ' -f1)
+spki=$(openssl pkey -in "$etc/recovery-session.key" -pubout -outform DER | openssl base64 -A)
+sponsor=0x$(printf '%040x' 1) token=0x$(printf '%040x' 2)
+jq -n --arg s "$sponsor" --arg t "$token" '{ready:true,chainId:42431,sponsor:$s,token:$t}' \
+  > "$etc/public/moderato.json"
+for f in ledger.crt peer-ca.pem peer.sha256; do echo "$f" > "$etc/recovery-bridge/$f"; done
+touch "$etc/release.env"
+tls_sha=$(cd "$etc/recovery-bridge" &&
+  sha256sum ledger.crt peer-ca.pem peer.sha256 | sha256sum | cut -d' ' -f1)
+
+# The operator side: its helpers and the actual operator functions, with SSM replaced by a fresh
+# local environment. The release settings are plain shell variables, as in step_recovery.
+die() { printf 'deploy.sh: %s\n' "$*" >&2; exit 1; }
+note() { printf '%s\n' "$*" >&2; }
+define() { IFS= read -r -d '' "$1" || true; }
+REPO=$PWD
+# shellcheck source=deploy/recovery/operator
+source deploy/recovery/operator
+
+# SSM's StandardOutputContent is the payload's stdout after PRELUDE's own stream setup. Take the
+# strict mode, stream merge and umask from deploy.sh itself; the rest needs a real host.
+prelude=$(sed -n "/^define PRELUDE << 'EOF'$/,/^EOF$/p" deploy.sh |
+  grep -xE 'set -euo pipefail|exec 2>&1|umask 077')
+[[ $prelude == $'set -euo pipefail\nexec 2>&1\numask 077' ]] ||
+  { echo "PRELUDE no longer merges streams as this test models: $prelude" >&2; exit 1; }
+remote() { # remote TIMEOUT LABEL SCRIPT -> the host's merged output, as ssm_wait prints it
+  [[ $INSTANCE == "$EDGE_INSTANCE" ]] || die "payload for unexpected host $INSTANCE"
+  printf '%s\n' "$3" >> "$work/payload"
+  env -i PATH="$work/bin:$PATH" HOME="$work" \
+    bash -c "$prelude"$'\n'"${3//\/opt\/demousd/$opt}" < /dev/null
+}
+EDGE_INSTANCE=i-0000000000000000e
+RECOVERY_GENERATION=7
+RECOVERY_EXPECTED_SIGNER=0x04$(printf '%0128x' 5)
+RECOVERY_CAP_UNITS=2500000
+RECOVERY_BRIDGE_IP=10.12.16.9
+RECOVERY_KMS_KEY_ARN=arn:aws:kms:eu-north-1:111111111111:key/not-for-the-wallet-host
+
+started=$(recovery_wallet_start 2> "$work/diagnostics") || {
+  echo 'The wallet host did not receive the recovery release settings.' >&2
+  cat "$work/diagnostics" >&2
+  exit 1
+}
+[[ $started == "$spki" ]] || { echo "Unexpected session SPKI: $started" >&2; exit 1; }
+
+# The merged setup output is shown to the operator, not discarded.
+[[ $(grep -c 'NOTICE:' "$work/diagnostics") == 7 &&
+  $(grep -c '^ Container demousd-' "$work/diagnostics") == 6 ]] ||
+  { echo 'Setup diagnostics were lost:' >&2; cat "$work/diagnostics" >&2; exit 1; }
+[[ $(sha256sum "$etc/recovery-session.key" | cut -d' ' -f1) == "$key_sha" ]] ||
+  { echo 'Replaced the established session key.' >&2; exit 1; }
+expected=$(printf '%s\n' "RECOVERY_SESSION_SPKI=$spki" "RECOVERY_GENERATION=7" \
+  "RECOVERY_EXPECTED_SIGNER=$RECOVERY_EXPECTED_SIGNER" "RECOVERY_BRIDGE_IP=10.12.16.9" \
+  "RECOVERY_CAP_UNITS=2500000" "RECOVERY_SPONSOR=$sponsor" "RECOVERY_TOKEN=$token" \
+  "RECOVERY_TLS_SHA=$tls_sha")
+[[ $(cat "$etc/recovery.env") == "$expected" ]] || {
+  echo 'Unexpected recovery.env:' >&2; cat "$etc/recovery.env" >&2; exit 1
+}
+[[ ! -e $etc/recovery.candidate.env && $(cat "$work/volume.log") == live ]]
+[[ $(cat "$work/compose.args") == "--env-file $etc/release.env --env-file $etc/recovery.env -f\
+ deploy/recovery/app.yaml up --wait --wait-timeout 420 -d --no-deps --no-build --pull never app" ]]
+[[ $(cat "$work/order.log") == $'bridge 10.12.16.9\ncompose' ]] ||
+  { echo 'The bridge return path was not installed before Compose:' >&2; cat "$work/order.log" >&2
+    exit 1; }
+
+# No widening: of the operator's values the child sees only the four it needs.
+names=$(grep -E '^(RECOVERY_|AWS_)' "$work/compose.names" | tr '\n' ' ')
+needed='RECOVERY_BRIDGE_IP RECOVERY_CAP_UNITS RECOVERY_EXPECTED_SIGNER RECOVERY_GENERATION '
+[[ $names == "$needed" ]] || { echo "Unexpected child environment: $names" >&2; exit 1; }
+! grep -Eq 'export|set -a|KMS' "$work/payload" || { echo 'Payload widens the child.' >&2; exit 1; }
+
+# A failed setup fails the start with its host output, and no key is read afterwards.
+: > "$work/payload"
+touch "$work/psql-fails"
+if (recovery_wallet_start) > "$work/out" 2> "$work/result"; then exit 1; fi
+rm "$work/psql-fails"
+[[ ! -s $work/out ]]
+grep -Fq 'permission denied for schema recovery' "$work/result"
+grep -Fq 'wallet recovery start failed on the host' "$work/result"
+! grep -Fq 'public-key' "$work/payload" || { echo 'Read a key after a failed start.' >&2; exit 1; }
+
+# The key read is strict: a recovery.env that pins another key refuses with the host's reason.
+touch "$work/repin"
+if (recovery_wallet_start) > "$work/out" 2> "$work/result"; then exit 1; fi
+rm "$work/repin"
+[[ ! -s $work/out ]]
+grep -Fq 'recovery.env does not pin the session key' "$work/result"
+grep -Fq 'could not read the wallet session public key' "$work/result"
+[[ $(sha256sum "$etc/recovery-session.key" | cut -d' ' -f1) == "$key_sha" ]]
+
+# A rerun after both failures resumes and returns the same established key.
+[[ $(recovery_wallet_start 2> /dev/null) == "$spki" ]]
+
+# A missing setting refuses before anything reaches the host.
+rm "$work/payload"
+if (unset RECOVERY_CAP_UNITS; recovery_wallet_start) > /dev/null 2> "$work/result"; then exit 1; fi
+grep -Fq 'no value for RECOVERY_CAP_UNITS' "$work/result"
+[[ ! -e $work/payload ]]

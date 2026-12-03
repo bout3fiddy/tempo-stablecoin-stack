@@ -1,0 +1,242 @@
+{
+  "claim": {
+    "drop-for-update": {
+      "seed": "1"
+    },
+    "drop-skip-locked": {
+      "seed": "1"
+    }
+  },
+  "domain-admin": {
+    "cash-credits-only": {
+      "seed": "3"
+    },
+    "directory-unpinned": {
+      "seed": "4"
+    },
+    "drilldown-skips-block": {
+      "seed": "4"
+    },
+    "holders-unregistered-order": {
+      "seed": "4"
+    },
+    "source-newest-first": {
+      "seed": "3"
+    },
+    "source-page-repeat": {
+      "seed": "3"
+    }
+  },
+  "domain-history": {
+    "claim-ambiguous": {
+      "seed": "1"
+    },
+    "claim-shared": {
+      "seed": "1"
+    },
+    "keyset-inclusive": {
+      "seed": "5"
+    },
+    "log-ascending": {
+      "seed": "1"
+    },
+    "no-fingerprint-repeat": {
+      "seed": "2"
+    },
+    "no-fingerprint-skip": {
+      "seed": "61"
+    },
+    "owner-blind": {
+      "seed": "1"
+    },
+    "pin-blind": {
+      "seed": "1"
+    },
+    "scenario-no-fingerprint": {
+      "seed": "1"
+    },
+    "scenario-owner-blind": {
+      "seed": "1"
+    }
+  },
+  "domain-identity": {
+    "challenge-forever": {
+      "seed": "1"
+    },
+    "challenge-reuse": {
+      "seed": "1"
+    },
+    "counter-frozen": {
+      "seed": "1"
+    },
+    "logout-noop": {
+      "seed": "1"
+    },
+    "operator-forever": {
+      "seed": "1"
+    },
+    "operator-unlimited": {
+      "seed": "1"
+    },
+    "owner-blind": {
+      "seed": "1"
+    },
+    "second-credential": {
+      "seed": "1"
+    },
+    "session-forever": {
+      "seed": "1"
+    }
+  },
+  "domain-payments": {
+    "blind-idempotency": {
+      "seed": "3"
+    },
+    "cash-unbounded": {
+      "seed": "3"
+    },
+    "lane-ignores-signed": {
+      "seed": "3"
+    },
+    "never-expire": {
+      "seed": "3"
+    },
+    "no-cash-lock": {
+      "seed": "3"
+    },
+    "no-wallet-lock": {
+      "seed": "3"
+    },
+    "open-lane": {
+      "seed": "3"
+    },
+    "pending-unbounded": {
+      "seed": "3"
+    },
+    "rate-unlimited": {
+      "seed": "3"
+    },
+    "withdraw-nothing": {
+      "seed": "3"
+    },
+    "withdraw-signed": {
+      "seed": "3"
+    }
+  },
+  "domain-redemption": {
+    "ack-unlocked": {
+      "seed": "7"
+    },
+    "pay-unlocked": {
+      "seed": "9"
+    },
+    "report-read-committed": {
+      "seed": "14"
+    }
+  },
+  "domain-relay": {
+    "any-owner": {
+      "seed": "1"
+    },
+    "attempt-nonce-shifted": {
+      "seed": "1"
+    },
+    "persist-any-state": {
+      "seed": "1"
+    },
+    "persist-any-time": {
+      "seed": "1"
+    }
+  },
+  "faults": {
+    "chain": {
+      "seeds": [
+        "7"
+      ],
+      "mutants": {
+        "settle-on-latest": "7"
+      }
+    },
+    "clock": {
+      "seeds": [
+        "7"
+      ],
+      "mutants": {
+        "wall-clock-durations": "7"
+      }
+    },
+    "crash": {
+      "seeds": [
+        "8"
+      ],
+      "mutants": {
+        "payout-blind-lookup": "8"
+      }
+    },
+    "database": {
+      "seeds": [
+        "1",
+        "7"
+      ],
+      "mutants": {
+        "create-blind-idempotency": "7"
+      }
+    },
+    "disk": {
+      "seeds": [
+        "2"
+      ],
+      "mutants": {
+        "ack-before-commit": "2"
+      }
+    }
+  },
+  "issuance": {
+    "early-retry": {
+      "seed": "1"
+    },
+    "new-reference": {
+      "seed": "7"
+    }
+  },
+  "ledger": {
+    "ack-before-commit": {
+      "seed": "8"
+    }
+  },
+  "outbox": {
+    "blind-lookup": {
+      "seed": "13"
+    },
+    "claim-ignores-lease": {
+      "seed": "1"
+    },
+    "issuer-rebind": {
+      "seed": "5"
+    },
+    "stale-finish": {
+      "seed": "1"
+    },
+    "stale-may-send": {
+      "seed": "20"
+    }
+  },
+  "scanner": {
+    "race-unlocked-reconcile": {
+      "seed": "1"
+    },
+    "recovery-unlocked-reconcile": {
+      "seed": "1"
+    }
+  },
+  "startup": {
+    "reverted-as-mined": {
+      "seed": "6"
+    }
+  },
+  "workload": {
+    "duplicate-credit": {
+      "seed": "7"
+    }
+  }
+}

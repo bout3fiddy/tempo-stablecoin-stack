@@ -1,0 +1,56 @@
+{
+  "checks": [
+    {
+      "id": "gate",
+      "argv": [
+        "npm",
+        "run",
+        "check"
+      ],
+      "kind": "test",
+      "required": true,
+      "timeoutMs": 900000,
+      "runner": "host"
+    },
+    {
+      "id": "types",
+      "argv": [
+        "npm",
+        "run",
+        "typecheck"
+      ],
+      "kind": "static",
+      "required": true,
+      "timeoutMs": 180000
+    },
+    {
+      "id": "lint",
+      "argv": [
+        "npm",
+        "run",
+        "lint"
+      ],
+      "kind": "static",
+      "required": true,
+      "timeoutMs": 180000
+    },
+    {
+      "id": "wallet-performance",
+      "argv": [
+        "npm",
+        "run",
+        "benchmark:wallet"
+      ],
+      "kind": "benchmark",
+      "required": true,
+      "timeoutMs": 180000
+    }
+  ],
+  "databasePaths": [
+    "db/**",
+    "server/payments/**",
+    "server/identity/**",
+    "server/submission/**"
+  ],
+  "instrumentationPaths": []
+}

@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Host with built image and reviewed public inputs. Private isolated network, no real secrets.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${RELEASE_ID:?set built release tag}" "${RP_ID:?set stable RP hostname}"
+[[ $RELEASE_ID =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$ ]]
+engine() { docker --host unix:///var/run/docker.sock "$@"; }
+image="demousd-app:$RELEASE_ID"
+public=/etc/demousd/public
+[[ -f $public/moderato.json && -f $public/setup.json ]]
+[[ $(findmnt -nro FSTYPE --target /run) == tmpfs ]]
+umask 077
+tmp=$(mktemp -d /run/demousd-negative.XXXXXXXX)
+net=demousd-negative-${tmp##*.}
+db=''
+cleanup() {
+  if [[ -n $db ]]; then engine rm -f "$db" >/dev/null; fi
+  engine network rm "$net" >/dev/null
+  rm -rf -- "$tmp"
+}
+engine network create --internal "$net" >/dev/null
+trap cleanup EXIT
+refuse() {
+  local stage=$1 code=0 output
+  shift
+  output=$(timeout 165 docker --host unix:///var/run/docker.sock run --pull never --rm \
+    --network "$net" --log-driver none --read-only --tmpfs /tmp:rw,size=64m \
+    -e RP_ID="$RP_ID" -e ORIGIN="https://$RP_ID" \
+    -v "$public:/run/deployment:ro" "$@" "$image" 2>&1) || code=$?
+  # An unavailable engine, unhealthy DB, timeout or missing entry point is not a negative pass.
+  if [[ $code != 1 || $output != "Startup refused: $stage" ]]; then
+    echo "Unexpected outcome at $stage (exit $code); output withheld" >&2
+    exit 1
+  fi
+}
+refuse site -e ORIGIN="http://$RP_ID"
+printf '{"chainId":1}\n' > "$tmp/wrong.json"
+refuse release -v "$tmp/wrong.json:/run/deployment/moderato.json:ro"
+refuse 'database credential'
+openssl rand -hex 32 > "$tmp/migrator"
+# Ephemeral PG only; no app peers on this network and no host/persistent database storage.
+db=$(engine run -d --pull never --network "$net" --network-alias db --log-driver none \
+  --tmpfs /var/lib/postgresql:rw,size=256m --memory 384m --pids-limit 96 \
+  -e POSTGRES_DB=demousd -e POSTGRES_USER=migrator -e POSTGRES_HOST_AUTH_METHOD=trust \
+  postgres:18.7-trixie)
+for ((n=0; n<45; n++)); do
+  if engine exec "$db" pg_isready -qh 127.0.0.1 -d demousd; then break; fi
+  sleep 1
+done
+# A blank cluster is unsupported even with a working owner connection. No migration may create
+# history. Exercise the normal start entry here.
+refuse ledger -v "$tmp/migrator:/run/secrets/migrator:ro"
+[[ $(engine exec "$db" psql -XqAt -U migrator -d demousd \
+  -c "SELECT to_regclass('ledger.schema_migrations') IS NULL") == t ]]
+engine exec -i "$db" psql -Xq -v ON_ERROR_STOP=1 -U migrator -d demousd <<'SQL'
+CREATE SCHEMA ledger;
+CREATE TABLE ledger.schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL);
+INSERT INTO ledger.schema_migrations VALUES ('001-payments.sql','intentionally-wrong');
+SQL
+refuse 'migration checksum' -v "$tmp/migrator:/run/secrets/migrator:ro"
+# A recognized migration prefix without the release's backed seed must not be upgraded. Use the
+# real first migration and inspect the catalog afterward.
+psql_test() {
+  engine exec -i -e PGOPTIONS='-c search_path=ledger' "$db" \
+    psql -XqAt -v ON_ERROR_STOP=1 -U migrator -d demousd "$@"
+}
+psql_test < db/migrations/001-payments.sql
+sum=$(sha256sum db/migrations/001-payments.sql)
+psql_test -v digest="${sum%% *}" <<'SQL'
+UPDATE schema_migrations SET sha256=:'digest' WHERE name='001-payments.sql';
+SQL
+refuse ledger -v "$tmp/migrator:/run/secrets/migrator:ro"
+[[ $(psql_test -c "SELECT count(*) FROM schema_migrations") == 1 ]]
+[[ $(psql_test -c "SELECT to_regclass('ledger.finalized_deliveries') IS NULL") == t ]]
+printf '%s\n' 'All negative runs exited in the expected pre-service stage.'

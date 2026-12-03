@@ -1,0 +1,4 @@
+#!/bin/sh
+# The push gate: lint, typecheck and only the tests this branch's changes can affect.
+# There is no CI; this is the gate. Bypass only in an emergency: git push --no-verify
+exec python3 -I -B tools/ci/check.py

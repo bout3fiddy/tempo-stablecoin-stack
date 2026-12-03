@@ -1,0 +1,347 @@
+#!/usr/bin/env bash
+# Run from checkout root: bash integration/recovery-bridge/image [scenario...]
+# Scenarios: enrollment, promotion, continuous; the default runs all three. Requires Docker,
+# openssl and postgres:18.7-trixie. No published ports, cloud, or hosted ledger.
+# The continuous scenario also builds demousd-recovery:browser-fixture
+# (browser-fixture.Dockerfile: Playwright 1.65.1 and its Chromium); that build needs network.
+# Real: the production authority image and entrypoint, both PostgreSQL clusters, the wallet
+# ledger and Chromium WebAuthn. Simulated: AWS, Moderato and, through the mounted test clock in
+# image-transport.mjs, wall time. Production waits are never shortened; time is moved instead.
+# On failure the script prints the last driver stage and, for the continuous scenario, one
+# secret-free diagnostic line (image-stage.ts imageDiagnostic: lowercase keys, enum, flag or
+# integer values; never identifiers, hashes, bearers, bytes or exception text). Read both from one
+# run before changing anything; they distinguish broadcast, inclusion, settlement and login stalls.
+# The authority advances an operation once per worker lease (30 s; 60 s for promotion), so the
+# continuous driver moves the fixture clock past a lease when a step waits on the worker:
+# leases= counts those jumps. phase= and packet= place the stall; login-status= is the last session
+# reply. peer-refusals= and refused= give the count and fixed label of scripted-peer refusals.
+# act-calls= and act-refused= count the authority's ledger activation requests and give the
+# fixed label of the latest ledger refusal.
+# image-probe.ts adds, on failure only: op-phase=, op-due-s=, enrollment= and intent= from the
+# authority's own journal row (read-only, fixture RDS); association= from the ledger enrollment
+# witness; final-replay= and final-ms= from replaying the authority's finality proof for the
+# watched packet with the authority's pins; act-replay= from replaying the ledger's read-only
+# activation proof for a watched replacement. For enroll-final, read in order:
+#   packet=sealed: the ledger never settled the receipt (delivery or receipt evidence);
+#   op-phase=sealed enrollment=none: settled, but the enrollment proof was refused; then
+#     association= and final-replay= name the refusing check, final-ms= its cost against the
+#     authority's 3000 ms external budget;
+#   op-phase=sealed enrollment=verified: the operation commit predicate did not match;
+#   op-phase=enrolled with phase=undefined: the status route refused the enrolled state.
+# For replacement-final (enrollment=unverified is expected once the intent is finalized):
+#   intent=sealed: receipt reconciliation is pending (packet=, chain-sends=);
+#   op-phase=notice intent=finalized: the grant step has not run yet (op-due-s=, leases=);
+#   op-phase=activate act-calls=0: the authority's own proof refuses; final-replay= names it;
+#   op-phase=activate act-calls above 0: the ledger refuses activation; act-refused= and
+#     act-replay= name the check (an error class such as transactionnotfounderror is a
+#     simulated-node gap, a fixed policy label is a product refusal);
+#   op-phase=limited with phase= other than limited: the status route.
+# Promotion runs in sub-stages: promotion-early (an open while B is live must be refused),
+# promotion-mature (after expiry the clock moves past maturity: grant expiry and seven days
+# after the finalized replacement block, whichever is later), promotion-open (the open itself),
+# promotion-terms (the returned terms), promotion-approval (B, H and C), then broadcast,
+# final, promoted-login and the promoted-owner payment (promoted-payment).
+# From promotion-early on, final-replay=, final-ms= and act-replay= are replaced: they replay
+# the source replacement and refuse by design after its limited week. Instead open-status= is
+# the latest promotion-open reply (none before one), mature-s= the head's seconds past maturity
+# when it was sent, and open-reason= the first gate a read-only replay of the open fails:
+# source-unsettled, head-stale, grant-unexpired, recovery-week, review-policy, a fixed
+# chain/recovery/promotion.ts refusal label, or authority (every replayed gate passes: look at
+# the authority's journal, fee quote or fence). After the open (op-phase= is then the promotion
+# row; phase=uncertain is a consumed claim): sign-requests= shows whether C was asked to sign;
+# sponsor=none means the authority refused after KMS without asking for the fee, sponsor=ok
+# means the fee was bound, and any other sponsor= value is the ledger's fixed refusal label.
+# source-anchor= places the limited activation of the source packet: inclusion (its settled
+# block), later (a later head, where server/identity/finalized.ts records it), other or none.
+# An overdue op-due-s= (below -5) or ready=no means the worker is not ticking. Report the stage
+# and the diagnostic line from one run; never retry serially to probe a stall.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+umask 077
+root=$PWD
+pg=postgres:18.7-trixie
+image=demousd-recovery:acceptance
+browser=demousd-recovery:browser-fixture
+stage=preflight
+trap 'rc=$?; if ((rc)); then echo "Private image journey failed at $stage" >&2; fi' EXIT
+if (($#)); then scenarios=("$@"); else scenarios=(enrollment promotion continuous); fi
+for scenario in "${scenarios[@]}"; do
+  case $scenario in
+    enrollment|promotion|continuous) ;;
+    *) echo "Unknown scenario: $scenario" >&2; exit 2 ;;
+  esac
+done
+command -v openssl >/dev/null
+command -v docker >/dev/null
+docker info --format '{{.ServerVersion}}' >/dev/null
+docker image inspect --format '{{.Id}}' "$pg" >/dev/null
+stage=build
+docker build -f Dockerfile.recovery -t "$image" .
+docker build -f Dockerfile.recovery --target dependencies -t demousd-recovery:fixture-deps .
+if [[ " ${scenarios[*]} " == *' continuous '* ]]; then
+  stage=browser-fixture
+  docker build -t "$browser" - < integration/recovery-bridge/browser-fixture.Dockerfile
+fi
+run_journey() (
+case_name=$1
+stage=$case_name
+tmp=$(mktemp -d)
+name=bridge-$(basename "$tmp" | tr -dc 'a-z0-9')
+cleanup() {
+  local rc=$? reported fact
+  if ((rc)); then
+    if [[ ($stage == driver || $stage == authority) && -f $tmp/stage ]]; then
+      reported=$(head -c 32 "$tmp/stage")
+      case $reported in
+        ledger|source-anchor|mtls|ready|issuer-key|\
+original-challenge|original-session|original-eligibility|\
+inbox-binding|mail|credentials|review-policy|review-prepare|review-pins|\
+owner-signature|premature-approval|holder-challenge|holder-proof|owner-approval|\
+promotion-open|promotion-approval|journal-release|journal-seal|journal-sql-type|\
+journal-sql-privilege|journal-sql-constraint|journal-packet|journal-proof-control|\
+journal-fee-control|journal-idempotence|journal-reservation|replay|receipt|settlement|fence|\
+browser-bundle|browser-launch|browser-version|browser-page|browser-webauthn|browser-credential|\
+chain-peers|bridge-listener|\
+browser-login|browser-enroll|enroll-head|enroll-broadcast|enroll-final|\
+daily-login|veto-request|veto-notice|veto-delivery|veto|silent-request|silent-notice|\
+silent-wait|release|release-broadcast|replacement-final|limited-login|\
+limited-payment|retired-original|promotion-early|expiry|promotion-mature|promotion-terms|\
+promotion-broadcast|promotion-final|promoted-login|promoted-payment)
+          stage=$reported ;;
+      esac
+    fi
+    echo "Private $case_name image journey failed at $stage" >&2
+    fact='[a-z][a-z-]{0,23}=-?[a-z0-9][a-z0-9-]{0,39}'
+    if [[ -s $tmp/diagnostic ]]; then
+      reported=$(head -c 1024 "$tmp/diagnostic")
+      if [[ $reported =~ ^$fact(\ $fact){0,31}$ ]]; then
+        echo "Private $case_name diagnostic: $reported" >&2
+      fi
+    fi
+  fi
+  docker rm -fv "$name-authority" "$name-driver" "$name-ledger" "$name-rds" >/dev/null 2>&1 || :
+  docker volume rm "$name-pg" "$name-http" "$name-history" "$name-clock" >/dev/null 2>&1 || :
+  docker network rm "$name" >/dev/null 2>&1 || :
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+cd "$tmp"
+stage=pki
+docker network create --internal "$name" >/dev/null
+rds=demo.fixture.eu-north-1.rds.amazonaws.com
+mkdir authority driver
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=fixture \
+  -addext basicConstraints=critical,CA:TRUE -keyout ca.key -out ca.pem 2>/dev/null
+issue() {
+  local id=$1 cn=$2 usage=$3
+  openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$cn" -keyout "$id.key" \
+    -out req.csr 2>/dev/null
+  printf 'subjectAltName=DNS:%s\nextendedKeyUsage=%s\nbasicConstraints=CA:FALSE\n' \
+    "$cn" "$usage" > ext
+  openssl x509 -req -in req.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 \
+    -extfile ext -out "$id.crt" 2>/dev/null
+}
+issue rds "$rds" serverAuth
+issue ledger ledger-recovery.internal serverAuth
+issue recovery recovery clientAuth
+# Trusted by the ledger's CA, but not the client leaf it pins: the bridge-refused control.
+issue stranger recovery clientAuth
+pin() { openssl dgst -sha256 | awk '{print $NF}'; }
+openssl x509 -in ledger.crt -outform der | pin > authority/ledger.sha256
+openssl x509 -in recovery.crt -outform der | pin > driver/peer.sha256
+cp ca.pem driver/peer-ca.pem; cp ca.pem authority/peer-ca.pem
+cp recovery.{key,crt} authority; cp recovery.{key,crt} ledger.{key,crt} driver
+mkdir stranger
+cp stranger.key stranger/recovery.key; cp stranger.crt stranger/recovery.crt
+cp ca.pem stranger/peer-ca.pem
+# The parent directory remains 0700. Only the authority identity is mounted into the worker.
+chmod 755 authority stranger; chmod 444 authority/* stranger/* ca.pem rds.crt
+openssl genpkey -algorithm ED25519 -out session.key
+x=79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
+y=483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8
+key_id=00000000-0000-4000-8000-000000000001
+cat > release.env <<EOF
+RECOVERY_SESSION_SPKI=$(openssl pkey -in session.key -pubout -outform DER | openssl base64 -A)
+RECOVERY_EXPECTED_SIGNER=0x04$x$y
+RECOVERY_BRIDGE_PEER_SHA256=$(cat authority/ledger.sha256)
+RECOVERY_SPONSOR=0x8f090523a30ba25bdf59eff42b5a8b9e58395b07
+RECOVERY_TOKEN=0x20c0000000000000000000000000000000000001
+RECOVERY_GENERATION=1
+RECOVERY_CAP_UNITS=100
+RP_ID=demousd.example
+ORIGIN=https://demousd.example
+AWS_REGION=eu-north-1
+RECOVERY_SES_FROM=recovery@demousd.example
+RECOVERY_SES_CONFIGURATION_SET=recovery-notice
+RECOVERY_DELIVERY_QUEUE_URL=https://sqs.eu-north-1.amazonaws.com/123456789012/recovery-delivery
+EOF
+printf 'local all all trust\nhostssl demousd_recovery recovery_service all trust\n' > hba
+chmod 444 hba
+stage=postgres
+pgargs=(--pull never --log-driver none --tmpfs /var/lib/postgresql:rw,size=256m
+  -e POSTGRES_HOST_AUTH_METHOD=trust)
+docker run -d --name "$name-ledger" "${pgargs[@]}" --network none \
+  -e POSTGRES_DB=recovery_bridge_test \
+  -v "$name-pg:/var/run/postgresql" "$pg" >/dev/null
+docker run -d --name "$name-rds" "${pgargs[@]}" --network "$name" --network-alias "$rds" \
+  -e POSTGRES_USER=recovery_admin -e POSTGRES_DB=demousd_recovery \
+  -v "$root/deploy/recovery:/repo/deploy/recovery:ro" \
+  -v "$root/server/recovery-service:/repo/server/recovery-service:ro" \
+  -v "$root/server/recovery-promotion:/repo/server/recovery-promotion:ro" \
+  -v "$root/server/recovery-store:/repo/server/recovery-store:ro" \
+  -v "$tmp/hba:/fixture.hba:ro" \
+  -v "$tmp/rds.key:/fixture.key:ro" -v "$tmp/rds.crt:/fixture.crt:ro" \
+  --entrypoint sh "$pg" -ec 'install -o postgres -m 600 /fixture.key /tmp/tls.key
+    exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/fixture.crt \
+      -c ssl_key_file=/tmp/tls.key -c hba_file=/fixture.hba' >/dev/null
+# Wait for the final TCP listeners, not the entrypoint's temporary Unix socket.
+for peer in ledger rds; do
+  for ((i=0;i<60;i++)); do
+    if docker exec "$name-$peer" pg_isready -h 127.0.0.1 >/dev/null; then break; fi
+    sleep 1
+  done
+  ((i < 60)) || exit 1
+done
+sql=(docker exec "$name-rds" psql -X -w -v ON_ERROR_STOP=1 -U recovery_admin -d demousd_recovery)
+"${sql[@]}" -c 'CREATE ROLE rds_iam' >/dev/null
+"${sql[@]}" -1 -v db_id=db-TEST -v revision=0 -v gen=1 -f /repo/deploy/recovery/init.sql >/dev/null
+# The root tsconfig.json is a source input: integration tsconfigs extend it, and Vite's
+# transform refuses a missing base. The fixture image holds only the lockfile dependencies.
+mounts=(-v "$root/tsconfig.json:/build/tsconfig.json:ro")
+for path in server db chain deploy shared integration sim web; do
+  mounts+=(-v "$root/$path:/build/$path:ro")
+done
+stage=driver
+driver=image-driver driver_image=demousd-recovery:fixture-deps limit=260
+case $case_name in
+  promotion) driver=image-promotion-driver ;;
+  continuous) driver=image-continuous-driver driver_image=$browser limit=600 ;;
+esac
+transport=(-v "$root/integration/recovery-bridge/image-transport.mjs:/fixture.mjs:ro"
+  -e NODE_OPTIONS=--import=/fixture.mjs)
+: > "$tmp/stage"
+: > "$tmp/diagnostic"
+# The driver owns the test clock (offset 0 until it moves time); every other process mounts it
+# read-only through the same fixture transport.
+docker run -d --log-driver none -v "$tmp/stage:/fixture-stage" --name "$name-driver" \
+  -v "$tmp/diagnostic:/fixture-diagnostic" \
+  --network "$name" --network-alias peers -e "DRIVER=$driver" -v "$name-history:/fixture" \
+  --shm-size 512m -v "$name-clock:/run/fixture-clock" "${transport[@]}" \
+  --env-file release.env -e PGUSER=postgres -e PGHOST=/pg \
+  -e "RECOVERY_FIXTURE_RDS=$rds" \
+  -v "$name-pg:/pg:ro" -v "$name-http:/run/recovery" \
+  -v "$tmp/driver:/run/secrets/recovery-bridge:ro" \
+  -v "$tmp/session.key:/run/secrets/recovery-session.key:ro" "${mounts[@]}" \
+  "$driver_image" sh -ec '
+    chown 1000:1000 /run/recovery; chmod 0750 /run/recovery
+    chmod 0755 /run/fixture-clock; printf 0 > /run/fixture-clock/offset-ms
+    chmod 0644 /run/fixture-clock/offset-ms
+    export RECOVERY_BRIDGE_IP=$(hostname -i)
+    exec node --import tsx "integration/recovery-bridge/$DRIVER.ts"' >/dev/null
+ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name-driver")
+for ((i=0;i<180;i++)); do
+  if docker exec "$name-driver" test -f /tmp/bridge-ready; then break; fi
+  if [[ $(docker inspect -f '{{.State.Running}}' "$name-driver") != true ]]; then
+    # Only Docker's numeric exit code and OOM flag; the driver has no log driver.
+    exited=$(docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}}' "$name-driver")
+    [[ $exited =~ ^[0-9]{1,3}\ (true|false)$ ]] || exited='unknown unknown'
+    echo "Private driver stopped before ready (exit ${exited% *}, oom ${exited#* })" >&2
+    exit 1
+  fi
+  sleep 1
+done
+((i < 180)) || exit 1
+# Negative control: the real production entrypoint must identify a mismatched ledger leaf
+# before opening its socket. Assert the fixed exit code, never inspect exception text or logs.
+stage=ledger-leaf-control
+refused=0
+docker run --rm --log-driver none --read-only --cap-drop ALL --network "$name" \
+  --env-file release.env -e "RECOVERY_BRIDGE_IP=$ip" -e RECOVERY_SOCKET=/run/recovery/http.sock \
+  -e "RECOVERY_BRIDGE_PEER_SHA256=$(printf '%064x' 0)" \
+  -v "$tmp/authority:/run/secrets/recovery-bridge:ro" "$image" >/dev/null 2>&1 || refused=$?
+[[ $refused == 29 ]] || { echo 'Unpinned authority control failed' >&2; exit 1; }
+echo 'Private authority rejected the wrong ledger leaf (expected)'
+
+# Controls for the bridge stages Stockholm reports instead of one deployment code: an address
+# with no ledger listener stops at bridge-connect (34), and a client leaf from the trusted CA
+# that the ledger does not pin stops at bridge-refused (37). Fixed exit codes only.
+stage=bridge-stage-controls
+rds_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name-rds")
+bridge_control() { # bridge_control EXPECTED_EXIT BRIDGE_IP IDENTITY_DIRECTORY
+  local code=0
+  docker run --rm --log-driver none --read-only --cap-drop ALL --network "$name" \
+    --env-file release.env -e "RECOVERY_BRIDGE_IP=$2" -e RECOVERY_SOCKET=/run/recovery/http.sock \
+    -v "$tmp/$3:/run/secrets/recovery-bridge:ro" "$image" >/dev/null 2>&1 || code=$?
+  [[ $code == "$1" ]] || { echo "Bridge control expected exit $1, saw $code" >&2; exit 1; }
+}
+bridge_control 34 "$rds_ip" authority
+bridge_control 37 "$ip" stranger
+echo 'Private authority named the bridge-connect and bridge-refused stages (expected)'
+
+db_env=(--env-file release.env -e NODE_OPTIONS=--import=/fixture.mjs -e PGPORT=5432
+  -e "PGHOST=$rds" -e PGDATABASE=demousd_recovery -e PGUSER=recovery_service
+  -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/etc/recovery/rds-ca.pem
+  -e "RECOVERY_RDS_CA_SHA256=$(pin < ca.pem)" -v "$tmp/ca.pem:/etc/recovery/rds-ca.pem:ro"
+  -v "$root/integration/recovery-bridge/image-transport.mjs:/fixture.mjs:ro"
+  -v "$name-clock:/run/fixture-clock:ro")
+if [[ $case_name == promotion ]]; then
+  stage=historical-import
+  # Disposable restore input, no wallet DB socket or private TLS/session keys on this process.
+  docker run --rm --log-driver none --network "$name" "${db_env[@]}" "${mounts[@]}" \
+    -v "$name-history:/fixture:ro" demousd-recovery:fixture-deps \
+    node --import tsx integration/recovery-bridge/image-seed.ts >/dev/null 2>&1 || {
+      echo 'Historical journal import failed' >&2; exit 1;
+    }
+fi
+
+stage=authority
+docker run -d --log-driver none --name "$name-authority" --network "$name" \
+  --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --pids-limit 128 "${db_env[@]}" \
+  -e "RECOVERY_BRIDGE_IP=$ip" -e RECOVERY_FENCE_TABLE=fixture -e RECOVERY_DB_RESOURCE_ID=db-TEST \
+  -e RECOVERY_TEST_RECIPIENT=holder@example.invalid -e RECOVERY_SOCKET=/run/recovery/http.sock \
+  -e "RECOVERY_KMS_KEY_ARN=arn:aws:kms:eu-north-1:123456789012:key/$key_id" \
+  -v "$name-http:/run/recovery" -v "$tmp/authority:/run/secrets/recovery-bridge:ro" \
+  "$image" >/dev/null
+for ((i=0;i<limit;i++)); do
+  if [[ $(docker inspect -f '{{.State.Running}}' "$name-authority") != true ]]; then
+    code=$(docker inspect -f '{{.State.ExitCode}}' "$name-authority")
+    if ((code == 0)) && [[ -f $tmp/stage && $(head -c 32 "$tmp/stage") == fence ]]; then
+      [[ $(docker inspect -f '{{.State.Running}}' "$name-driver") == true ]] || break
+      sleep 1
+      continue
+    fi
+    case $code in
+      20) reason=process ;; 21) reason=deployment ;; 22) reason=journal ;;
+      23) reason=commit-boundary ;; 24) reason=external-fence ;; 25) reason=signer ;;
+      26) reason=repair ;; 27) reason=service ;; 28) reason=socket ;;
+      29) reason=ledger-leaf ;; 30) reason=repair-assets ;; 31) reason=repair-database ;;
+      32) reason=repair-invariant ;; 33) reason=bridge-identity ;; 34) reason=bridge-connect ;;
+      35) reason=bridge-tls ;; 36) reason=bridge-response ;; 37) reason=bridge-refused ;;
+      38) reason=commit-boundary-token ;; 39) reason=commit-boundary-network ;;
+      40) reason=commit-boundary-timeout ;; 41) reason=commit-boundary-tls ;;
+      42) reason=commit-boundary-authentication ;; 43) reason=commit-boundary-database ;;
+      44) reason=commit-boundary-connect ;; 45) reason=commit-boundary-session ;;
+      46) reason=commit-boundary-target ;; 47) reason=commit-boundary-hook-sql ;;
+      48) reason=commit-boundary-hook-refused ;; 49) reason=commit-boundary-hook-other ;;
+      50) reason=commit-boundary-disconnected ;; 51) reason=commit-boundary-commit ;;
+      52) reason=commit-boundary-unwitnessed ;; 53) reason=commit-boundary-busy ;;
+      *) reason=entrypoint-or-runtime ;;
+    esac
+    echo "Private authority stopped at $reason" >&2
+    exit 1
+  fi
+  [[ $(docker inspect -f '{{.State.Running}}' "$name-driver") == true ]] || break
+  sleep 1
+done
+((i < limit)) && [[ $(docker wait "$name-driver") == 0 ]] || exit 1
+case $case_name in
+  continuous) echo 'Private continuous image journey passed (real Chromium and PostgreSQL;' \
+    'simulated AWS, chain and time)' ;;
+  *) echo "Private $case_name image journey passed (scripted AWS and chain peers)" ;;
+esac
+)
+for scenario in "${scenarios[@]}"; do
+  stage=$scenario
+  run_journey "$scenario"
+done

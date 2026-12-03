@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Run with bash from this checkout. Compose interpolation must agree with the journal's actual
+# IAM connection admission and the Terraform RDS name; no daemon, DB credentials or AWS session
+# needed.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+compose=(docker compose)
+if [[ -n ${COMPOSE_BIN:-} ]]; then compose=("$COMPOSE_BIN"); fi
+export RECOVERY_PRIVATE_IP=10.21.3.4 RECOVERY_BUILD_ID=0123456789abcdef
+export RECOVERY_RUNTIME_SHA=runtime RECOVERY_BACKEND_SHA=backend RECOVERY_RDS_CA_SHA256=pinned
+export RECOVERY_KMS_KEY_ARN=arn:aws:kms:eu-north-1:111111111111:key/example
+export RECOVERY_EXPECTED_SIGNER
+export RECOVERY_SPONSOR=0x$(printf '%040x' 1) RECOVERY_TOKEN=0x$(printf '%040x' 2)
+export RECOVERY_FEE_TOKEN=0x$(printf '%040x' 4)
+export RECOVERY_SESSION_SPKI=public RECOVERY_CAP_UNITS=1 RECOVERY_BRIDGE_IP=10.21.3.7
+export RECOVERY_BRIDGE_PEER_SHA256=$(printf '%064x' 3)
+RECOVERY_EXPECTED_SIGNER=0x04$(printf '%0128d' 1)
+export RECOVERY_SES_FROM=sender@example.org RECOVERY_DB_RESOURCE_ID=db-EXAMPLE
+export RECOVERY_FENCE_TABLE=example AWS_REGION=eu-north-1 RECOVERY_GENERATION=1
+export RECOVERY_SES_CONFIGURATION_SET=example-recovery-notice
+export RECOVERY_DELIVERY_QUEUE_URL=https://sqs.eu-north-1.amazonaws.com/111111111111/example
+export RP_ID=demousd.example ORIGIN=https://demousd.example
+export PGHOST=example.abcdef123456.eu-north-1.rds.amazonaws.com
+# Unset timers keep the production 24-hour veto and seven-day limited period; the Stockholm demo
+# render carries both 20-second values independently.
+unset RECOVERY_VETO_SECONDS RECOVERY_PERIOD_SECONDS
+for recipient in '' e2e@example.org; do
+  if [[ -n $recipient ]]; then export RECOVERY_VETO_SECONDS=20 RECOVERY_PERIOD_SECONDS=20; fi
+  RECOVERY_TEST_RECIPIENT=$recipient "${compose[@]}" -f deploy/recovery/compose.yaml \
+    config --format json | node --import tsx --input-type=module -e '
+    import assert from "node:assert/strict"
+    import { readFileSync } from "node:fs"
+    import { recoveryRds } from "./server/recovery-runtime/rds.ts"
+    import { rootCertificates } from "node:tls"
+    import { system } from "./shared/runtime/index.ts"
+    const { services } = JSON.parse(readFileSync(0, "utf8"))
+    assert.deepEqual(Object.keys(services).sort(), ["authority", "private-proxy"])
+    const { environment: env, network_mode, image, volumes } = services.authority
+    assert.equal(image, `demousd-recovery:${process.env.RECOVERY_BUILD_ID}`)
+    assert.equal(network_mode, "host")
+    assert.equal(env.RECOVERY_TEST_RECIPIENT, process.argv[1])
+    assert.equal(env.RECOVERY_VETO_SECONDS, process.argv[1] ? "20" : "86400")
+    assert.equal(env.RECOVERY_PERIOD_SECONDS, process.argv[1] ? "20" : "604800")
+    assert.equal(env.PGSSLMODE, "verify-full")
+    assert.equal(env.PGDATABASE, "demousd_recovery")
+    assert.equal(env.RECOVERY_DATABASE_URL, undefined)
+    assert.equal(env.RECOVERY_SES_CONFIGURATION_SET, process.env.RECOVERY_SES_CONFIGURATION_SET)
+    assert.equal(env.RECOVERY_DELIVERY_QUEUE_URL, process.env.RECOVERY_DELIVERY_QUEUE_URL)
+    assert.equal(env.RECOVERY_FEE_TOKEN, process.env.RECOVERY_FEE_TOKEN)
+    const rds = recoveryRds({...system,env,files:{...system.files,
+      read:() => Buffer.from(rootCertificates[0])}}, async () => {throw Error()})
+    assert.equal(rds.ssl.servername,env.PGHOST)
+    assert.equal(rds.ssl.rejectUnauthorized,true)
+    assert.equal(volumes.length, 3)
+    assert.ok(volumes.some(v => v.target === "/run/secrets/recovery-bridge" && v.read_only))
+    assert(!env.PGPASSWORD && !env.AWS_SECRET_ACCESS_KEY && !services.authority.secrets)
+    const [port] = services["private-proxy"].ports
+    assert.equal(port.host_ip, process.env.RECOVERY_PRIVATE_IP)
+    assert.equal(port.published, "443")
+  ' "$recipient"
+done
+
+# production.ts requires both delivery coordinates, and the outflow lane C's fee token; Compose
+# must refuse to start without any of them.
+for name in RECOVERY_SES_CONFIGURATION_SET RECOVERY_DELIVERY_QUEUE_URL RECOVERY_FEE_TOKEN; do
+  if env -u "$name" "${compose[@]}" -f deploy/recovery/compose.yaml config >/dev/null 2>&1; then
+    echo "Rendered the authority without $name." >&2
+    exit 1
+  fi
+done

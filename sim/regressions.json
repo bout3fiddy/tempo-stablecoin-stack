@@ -1,0 +1,321 @@
+[
+  {
+    "scenario": "claim",
+    "seed": "1",
+    "knobs": {
+      "workers": 2,
+      "mintJobs": 1,
+      "horizonMs": 1
+    },
+    "mutant": "drop-for-update",
+    "schedule": "000000000",
+    "broke": [
+      "each job claimed once"
+    ],
+    "expect": "caught",
+    "found": "exhaustive",
+    "tier": "push"
+  },
+  {
+    "scenario": "claim",
+    "seed": "1",
+    "knobs": {
+      "workers": 3,
+      "mintJobs": 3,
+      "horizonMs": 3000
+    },
+    "mutant": "drop-for-update",
+    "broke": [
+      "each job claimed once"
+    ],
+    "expect": "caught",
+    "found": "seed",
+    "tier": "push"
+  },
+  {
+    "scenario": "claim",
+    "seed": "1",
+    "knobs": {
+      "workers": 3,
+      "mintJobs": 3,
+      "horizonMs": 3000
+    },
+    "mutant": "drop-skip-locked",
+    "broke": [
+      "a claim never waits"
+    ],
+    "expect": "caught",
+    "found": "seed",
+    "tier": "push"
+  },
+  {
+    "scenario": "claim",
+    "seed": "15323576006821592141",
+    "knobs": {
+      "workers": 3,
+      "mintJobs": 3,
+      "horizonMs": 3000
+    },
+    "mutant": "short-lease",
+    "schedule": "21211021200010010101111001010110100110110100000000",
+    "broke": [
+      "each job claimed once"
+    ],
+    "expect": "caught",
+    "found": "explore",
+    "tier": "push"
+  },
+  {
+    "scenario": "issuance",
+    "seed": "2",
+    "broke": [
+      "deposit never finalized"
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "F1: a stalled issuer mint attempt held the lane (host clock step)",
+    "tier": "push"
+  },
+  {
+    "scenario": "issuance",
+    "seed": "5",
+    "broke": [
+      "deposit never finalized"
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "F1: a stalled issuer mint attempt held the lane (backoff past validBefore)",
+    "tier": "push"
+  },
+  {
+    "scenario": "issuance",
+    "seed": "38",
+    "broke": [
+      "deposit never finalized"
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "F1: a stalled issuer mint attempt held the lane (lost past its validity)",
+    "tier": "push"
+  },
+  {
+    "scenario": "issuance",
+    "seed": "53",
+    "broke": [
+      "deposit never finalized"
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "F1: a stalled issuer mint attempt held the lane (lost while finality stalled)",
+    "tier": "push"
+  },
+  {
+    "scenario": "workload",
+    "seed": "51001",
+    "knobs": {
+      "databaseFaults": true
+    },
+    "broke": [
+      "liveness/every operation terminates"
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "F1: a stalled issuer mint attempt held the lane",
+    "tier": "push"
+  },
+  {
+    "scenario": "workload",
+    "seed": "10172",
+    "knobs": {},
+    "broke": [
+      "liveness/every operation terminates"
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "F1: a stalled issuer mint attempt held the lane (S6, before its rebase)",
+    "tier": "sweep"
+  },
+  {
+    "scenario": "workload",
+    "seed": "51024",
+    "knobs": {
+      "databaseFaults": true
+    },
+    "broke": [
+      "liveness/every operation terminates"
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "F1: a stalled issuer mint attempt held the lane",
+    "tier": "sweep"
+  },
+  {
+    "scenario": "faults",
+    "seed": "22",
+    "faults": {
+      "classes": [
+        "clock"
+      ],
+      "enable": 1,
+      "faultMs": 300000
+    },
+    "broke": [
+      "liveness"
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "F1: a stalled issuer mint attempt held the lane (host clock jump)",
+    "tier": "push"
+  },
+  {
+    "scenario": "faults",
+    "seed": "43",
+    "faults": {
+      "classes": [
+        "chain"
+      ],
+      "enable": 1,
+      "faultMs": 300000
+    },
+    "broke": [
+      "liveness"
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "F1: a stalled issuer mint attempt held the lane (lost mint)",
+    "tier": "push"
+  },
+  {
+    "scenario": "faults",
+    "seed": "42",
+    "faults": {
+      "classes": [
+        "clock"
+      ],
+      "enable": 1,
+      "faultMs": 300000
+    },
+    "broke": [
+      "liveness"
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "F1: a stalled issuer mint attempt held the lane (host clock jump)",
+    "tier": "sweep"
+  },
+  {
+    "scenario": "faults",
+    "seed": "55",
+    "faults": {
+      "classes": [
+        "clock"
+      ],
+      "enable": 1,
+      "faultMs": 300000
+    },
+    "broke": [
+      "liveness"
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "F1: a stalled issuer mint attempt held the lane (host clock jump)",
+    "tier": "sweep"
+  },
+  {
+    "scenario": "faults",
+    "seed": "62",
+    "faults": {
+      "classes": [
+        "chain"
+      ],
+      "enable": 1,
+      "faultMs": 300000
+    },
+    "broke": [
+      "liveness"
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "F1: a stalled issuer mint attempt held the lane (lost mint)",
+    "tier": "sweep"
+  },
+  {
+    "scenario": "faults",
+    "seed": "78",
+    "broke": [
+      "liveness"
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "F1: a stalled issuer mint attempt held the lane (default rates, host clock jump)",
+    "tier": "sweep"
+  },
+  {
+    "scenario": "faults",
+    "seed": "84",
+    "faults": {
+      "classes": [
+        "clock"
+      ],
+      "enable": 1,
+      "faultMs": 300000
+    },
+    "broke": [
+      "liveness"
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "F1: a stalled issuer mint attempt held the lane (host clock jump)",
+    "tier": "sweep"
+  },
+  {
+    "scenario": "faults",
+    "seed": "94",
+    "faults": {
+      "classes": [
+        "clock"
+      ],
+      "enable": 1,
+      "faultMs": 300000
+    },
+    "broke": [
+      "liveness"
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "F1: a stalled issuer mint attempt held the lane (host clock jump)",
+    "tier": "sweep"
+  },
+  {
+    "scenario": "faults",
+    "seed": "99",
+    "faults": {
+      "classes": [
+        "clock"
+      ],
+      "enable": 1,
+      "faultMs": 300000
+    },
+    "broke": [
+      "liveness"
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "F1: a stalled issuer mint attempt held the lane (host clock jump)",
+    "tier": "sweep"
+  },
+  {
+    "scenario": "workload",
+    "seed": "1011691326721668532",
+    "knobs": {
+      "crashes": true
+    },
+    "broke": [
+      "client0: Service or demoUSD sponsorship unavailable. Check the saved request later."
+    ],
+    "expect": "pass",
+    "found": "seed",
+    "note": "a client gave up registering after ten refusals while crashes kept the service down",
+    "tier": "push"
+  }
+]

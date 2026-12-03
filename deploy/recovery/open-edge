@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Root, wallet host only. /readyz is accessible only with this client's mTLS identity. The
+# authority must answer 204 only after checking IAM DB access, the pinned signer and live fence.
+set -euo pipefail
+[[ $# == 1 && $1 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || exit 2
+cd /opt/demousd
+bash deploy/volume live
+root=/srv/demousd/tls/wallet-recovery
+probe=(curl --disable --silent --max-time 4 --noproxy '*' --resolve "recovery.internal:443:$1"
+  --cacert "$root/backend-ca.pem" -o /dev/null -w '%{http_code}' https://recovery.internal/readyz)
+for attempt in $(seq 1 16); do
+  if [[ $("${probe[@]}" --cert "$root/edge.crt" --key "$root/edge.key") == 204 ]]; then break; fi
+  [[ $attempt != 16 ]] || { echo 'Private recovery is not ready; route withheld.' >&2; exit 1; }
+  sleep 2
+done
+
+# Same reachable backend and trusted server cert, but no client identity. TLS must now refuse.
+if anonymous=$("${probe[@]}") || [[ $anonymous != 000 ]]; then
+  echo 'Backend accepted an anonymous TLS connection; route withheld.' >&2
+  exit 1
+fi
+
+# The wallet app (UID 1000) must neither see the edge identity nor pass the backend's client CA
+# with the one identity it does hold, its bridge leaf from a separate CA. It can reach the private
+# address through the host, so this exercises the TLS boundary itself. Exit 4: probe broken.
+app_mounts=$(docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' demousd-app-1)
+if grep -Eq '^(/|/srv|/srv/demousd|/srv/demousd/tls(/.*)?)$' <<<"$app_mounts"; then
+  echo 'The wallet app mounts the edge identity; route withheld.' >&2
+  exit 1
+fi
+app_probe=$(cat <<'JS'
+const { readFileSync } = await import('node:fs')
+const tls = await import('node:tls')
+let cert, key
+try {
+  cert = readFileSync('/run/secrets/recovery-bridge/ledger.crt')
+  key = readFileSync('/run/secrets/recovery-bridge/ledger.key')
+} catch {
+  process.exit(4)
+}
+const socket = tls.connect({ host: process.argv.at(-1), port: 443, servername: 'recovery.internal',
+  cert, key, rejectUnauthorized: false, timeout: 4000 })
+let reply = ''
+socket.setEncoding('utf8')
+socket.on('secureConnect', () =>
+  socket.end('GET /readyz HTTP/1.1\r\nHost: recovery.internal\r\nConnection: close\r\n\r\n'))
+socket.on('data', (chunk) => (reply += chunk))
+socket.on('timeout', () => socket.destroy())
+socket.on('error', () => {})
+socket.on('close', () => process.exit(/^HTTP\/1\.[01] \d{3}/.test(reply) ? 3 : 0))
+JS
+)
+if ! docker exec --user 1000:1000 demousd-app-1 node --input-type=module -e "$app_probe" "$1"; then
+  echo 'The wallet app reached the recovery authority or could not be probed; route withheld.' >&2
+  exit 1
+fi
+
+install -d -m 0700 "$root/routes"
+sed "s/RECOVERY_PRIVATE_IP/$1/g" deploy/recovery/edge.Caddyfile > "$root/route.next"
+(cd "$root" && sha256sum edge.crt backend-ca.pem | sed 's/^/# /') >> "$root/route.next"
+route=$root/routes/api.caddy
+# An interrupted update may leave a new file beside an old running proxy. Compare real container
+# startup time with the config it needs; no independent activation flag or readiness cache.
+if ! cmp -s "$root/route.next" "$route"; then mv "$root/route.next" "$route"; fi
+started=$(docker inspect -f '{{if .State.Running}}{{.State.StartedAt}}{{end}}' demousd-proxy-1 || :)
+if [[ -z $started || $(date -d "$started" +%s) -le $(stat -c %Y "$route") ]]; then
+  bash deploy/compose up -d --no-deps --no-build --pull never --force-recreate proxy
+fi
+# Inspect the bind mount in the running container, not the source tree. No public probe or signer.
+docker exec demousd-proxy-1 caddy adapt --config /etc/caddy/Caddyfile --validate 2>/dev/null |
+  jq -e --arg dial "$1:443" 'any(.. | objects;
+    .handler == "reverse_proxy" and .upstreams[0].dial == $dial)' >/dev/null

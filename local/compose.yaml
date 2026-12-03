@@ -1,0 +1,108 @@
+# The stack on this machine, built from scratch on Tempo's Moderato testnet. Docker is the only
+# requirement: keys, the setup journal and the ledger live in this project's Docker volumes, and
+# only the wallet's port is published, on the loopback interface. Usage is in local/run.sh.
+name: demousd-local
+x-node: &node
+  image: demousd-local
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:size=256m,nosuid,nodev
+  cap_drop: [ALL]
+  security_opt:
+    - 'no-new-privileges:true'
+  pids_limit: 256
+  ulimits:
+    core: 0
+  environment:
+    APP_ORIGIN: http://localhost:${DEMOUSD_PORT:-3000}
+    # The sponsor and issuer policy of ./deploy.sh local.
+    SPONSOR_GAS_LIMIT: '3000000'
+    SPONSOR_FEE_PER_GAS_LIMIT: '2400000002'
+    SPONSOR_PRIORITY_LIMIT: '1000000000'
+    SPONSOR_WALLET_DAY_UNITS: '500000'
+    ISSUER_MINIMUM_UNITS: '5000000'
+services:
+  secrets:
+    <<: *node
+    # The one build of the image; setup and app run it too. Building it in each of them would
+    # race to tag the same image, which fails intermittently with Docker's containerd store.
+    build:
+      context: ..
+      dockerfile: local/Dockerfile
+    command: [secrets]
+    restart: 'no'
+    network_mode: none
+    volumes:
+      - state:/state
+      - dbpass:/dbpass
+  db:
+    image: postgres:18.7-trixie
+    restart: unless-stopped
+    attach: false
+    shm_size: 128m
+    stop_grace_period: 60s
+    security_opt:
+      - 'no-new-privileges:true'
+    pids_limit: 256
+    environment:
+      POSTGRES_DB: demousd
+      POSTGRES_PASSWORD_FILE: /dbpass/password
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
+    networks: [ledger]
+    volumes:
+      - ledger:/var/lib/postgresql
+      - dbpass:/dbpass:ro
+    healthcheck:
+      test: [CMD, pg_isready, -q, -h, 127.0.0.1, -d, demousd, -U, postgres]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  setup:
+    <<: *node
+    command: [setup]
+    restart: 'no'
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [ledger, chain]
+    volumes:
+      - state:/state
+      - dbpass:/dbpass:ro
+      - web:/web
+  app:
+    <<: *node
+    command: [serve]
+    restart: unless-stopped
+    stop_grace_period: 35s
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+    ports: ['127.0.0.1:${DEMOUSD_PORT:-3000}:3000']
+    networks: [ledger, chain]
+    volumes:
+      - state:/state:ro
+      - dbpass:/dbpass:ro
+      - web:/app/web/dist:ro
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:3000/health/ready')
+          .then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
+networks:
+  ledger: { internal: true }
+  chain: {}
+volumes:
+  state: {}
+  dbpass: {}
+  ledger: {}
+  web: {}

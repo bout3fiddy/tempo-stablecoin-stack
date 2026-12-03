@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Wallet EC2, as root. wallet-start runs it on every recovery start; the Docker drop-in it installs
+# runs it again at each Docker start (boot). Idempotent: unchanged state is left alone.
+#   bash /opt/demousd/deploy/recovery/bridge-return
+# Exits 0 without changes while no recovery.env exists (recovery not configured on this host).
+#
+# Return path of the private recovery bridge. Docker DNATs a SYN arriving on the bridge ENI
+# (RECOVERY_BRIDGE_IP:9443) to the app at 172.30.244.2. The app's SYN-ACK is routed while its
+# source is still 172.30.244.2: the reverse NAT to the ENI address happens after routing, in
+# POSTROUTING. The ENI's own policy rule (amazon-ec2-net-utils: from RECOVERY_BRIDGE_IP lookup
+# <ENI table>) never matches it, the main table sends it out the primary ENI and the VPC drops it.
+# Scoped repair: connections that arrive on the bridge ENI for its address and port 9443 get a
+# connection mark; only their reply packets carry it; marked packets use the ENI's own table. The
+# policy rule is a systemd-networkd [RoutingPolicyRule] on the ENI's .network, so networkd owns it
+# across reloads and boots instead of removing it as a foreign rule. No route, rp_filter, AWS
+# control or app egress changes; nothing else is marked.
+# Acceptance: deploy/recovery/tests/bridge-return (two ENIs, Docker-shaped DNAT, negative control).
+set -euo pipefail
+umask 022
+env_file=/etc/demousd/recovery.env
+port=9443
+mark=37955 # 0x9443
+mask=65535 # 0xffff
+priority=9443
+tag=demousd-bridge-return
+dropin_name=$tag.conf
+hook=/etc/systemd/system/docker.service.d/$tag.conf
+
+die() { printf 'bridge-return: %s\n' "$*" >&2; exit 1; }
+
+# The bridge ENI: the one interface holding the address, and its own policy table.
+discover() {
+  [[ $(grep -c '^RECOVERY_BRIDGE_IP=' "$env_file") == 1 ]] || die 'expected one RECOVERY_BRIDGE_IP'
+  ip=$(sed -n 's/^RECOVERY_BRIDGE_IP=//p' "$env_file")
+  [[ $ip =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ &&
+    $ip =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.) ]] ||
+    die 'RECOVERY_BRIDGE_IP is not a private IPv4 address'
+  dev=$(ip -4 -j addr show | jq -er --arg ip "$ip" '[.[] |
+    select(any(.addr_info[]; .local == $ip)) | .ifname] | select(length == 1) | .[0]') ||
+    die "no single interface holds $ip"
+  [[ $dev =~ ^[A-Za-z0-9_.-]{1,15}$ ]] || die "unexpected interface name for $ip"
+  table=$(ip -4 -j rule show | jq -er --arg ip "$ip" '[.[] | select(.src == $ip and
+    (.srclen // 32) == 32 and (has("fwmark") or has("iif") or has("oif") | not)) | .table] |
+    unique | select(length == 1) | .[0]') || die "no single source rule for $ip (ENI table)"
+  [[ $table =~ ^[1-9][0-9]{0,9}$ ]] && ((table < 253 || table > 255)) ||
+    die "source rule for $ip uses table $table, not an ENI table"
+  ip -4 -j route show table "$table" | jq -e --arg dev "$dev" \
+    'length > 0 and all(.[]; .dev == $dev)' >/dev/null || die "table $table is not $dev's own"
+}
+
+# The policy rule, owned by systemd-networkd on the ENI's .network file.
+install_rule() {
+  local network dir desired stale changed=0 i
+  network=$(networkctl --no-pager status "$dev" | sed -n 's/^ *Network File: //p')
+  [[ $network =~ ^/[A-Za-z0-9/_.@-]+\.network$ ]] || die "$dev is not managed by systemd-networkd"
+  dir=/etc/systemd/network/${network##*/}.d
+  desired=$(printf '%s\n' '# Recovery bridge return path, from deploy/recovery/bridge-return.' \
+    '[RoutingPolicyRule]' "FirewallMark=$mark/$mask" "Table=$table" "Priority=$priority")
+
+  # One ENI carries the rule: drop a copy left on another .network after an ENI change.
+  for stale in /etc/systemd/network/*.network.d/"$dropin_name"; do
+    [[ -e $stale && $stale != "$dir/$dropin_name" ]] || continue
+    rm -f "$stale"
+    changed=1
+  done
+  if [[ $(cat "$dir/$dropin_name" 2>/dev/null || true) != "$desired" ]]; then
+    install -d -m 0755 "$dir"
+    printf '%s\n' "$desired" > "$dir/$dropin_name.next"
+    mv -f "$dir/$dropin_name.next" "$dir/$dropin_name"
+    changed=1
+  fi
+  if ((changed)); then networkctl reload; fi
+
+  # networkd applies a reload asynchronously: wait at most 10 s for exactly this kernel rule.
+  for ((i = 0; i < 50; i++)); do
+    if ip -4 -j rule show | jq -e --arg mark "$(printf '0x%x' "$mark")" \
+      --arg mask "$(printf '0x%x' "$mask")" --arg table "$table" --argjson priority "$priority" \
+      '[.[] | select(.fwmark == $mark)] | length == 1 and .[0].fwmask == $mask and
+        .[0].table == $table and .[0].priority == $priority' >/dev/null; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  die "systemd-networkd did not install fwmark $mark/$mask lookup $table"
+}
+
+# The connection marks: set on a new connection arriving at the ENI listener, restored on its
+# reply packets only. Original-direction packets stay unmarked, so they still reach the app.
+install_marks() {
+  local rule line rules=() current=0 args
+  rules=("PREROUTING -i $dev -d $ip/32 -p tcp --dport $port -m conntrack --ctstate NEW \
+-m comment --comment $tag -j CONNMARK --set-xmark $mark/$mask"
+    "PREROUTING -m conntrack --ctdir REPLY -m connmark --mark $mark/$mask \
+-m comment --comment $tag -j CONNMARK --restore-mark --nfmask $mask --ctmask $mask")
+  for rule in "${rules[@]}"; do
+    read -ra args <<< "$rule"
+    if iptables -w 5 -t mangle -C "${args[@]}" 2>/dev/null; then current=$((current + 1)); fi
+  done
+  local tagged
+  tagged=$(iptables -w 5 -t mangle -S PREROUTING | grep -cE -- "--comment $tag( |$)" || true)
+  if ((current == ${#rules[@]} && tagged == ${#rules[@]})); then return 0; fi
+  ((tagged <= 16)) || die "refusing to repair $tagged tagged mangle rules"
+
+  # Replace the whole tagged set, so a stale interface or address never lingers.
+  while IFS= read -r line; do
+    read -ra args <<< "${line#-A }"
+    iptables -w 5 -t mangle -D "${args[@]}"
+  done < <(iptables -w 5 -t mangle -S PREROUTING | grep -E -- "--comment $tag( |$)" || true)
+  for rule in "${rules[@]}"; do
+    read -ra args <<< "$rule"
+    iptables -w 5 -t mangle -A "${args[@]}"
+  done
+  tagged=$(iptables -w 5 -t mangle -S PREROUTING | grep -cE -- "--comment $tag( |$)" || true)
+  ((tagged == ${#rules[@]})) || die 'connection marks were not installed'
+}
+
+# Firewall rules do not survive a reboot; Docker's start reinstalls them (failures are logged).
+install_hook() {
+  local desired
+  desired=$(printf '%s\n' '# Recovery bridge return path, from deploy/recovery/bridge-return.' \
+    '[Service]' "ExecStartPost=-/bin/bash /opt/demousd/deploy/recovery/bridge-return")
+  [[ $(cat "$hook" 2>/dev/null || true) != "$desired" ]] || return 0
+  install -d -m 0755 "${hook%/*}"
+  printf '%s\n' "$desired" > "$hook.next"
+  mv -f "$hook.next" "$hook"
+  systemctl daemon-reload
+}
+
+if [[ ! -s $env_file ]]; then
+  echo 'bridge-return: no recovery.env; nothing to route'
+  exit 0
+fi
+discover
+install_rule
+install_marks
+install_hook
+echo "Recovery bridge return path: $ip:$port replies leave $dev (table $table)."

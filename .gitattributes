@@ -1,0 +1,4 @@
+* text=auto eol=lf
+
+# Keep saved document bytes unchanged on checkout and staging.
+design/** -text -eol

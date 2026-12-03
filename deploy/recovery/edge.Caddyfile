@@ -1,0 +1,17 @@
+# Imported only inside the edge's /api/recovery/* route after the mTLS readiness probe.
+reverse_proxy https://RECOVERY_PRIVATE_IP:443 {
+	# Match Host to SNI: Caddy enforces this on client-authenticated TLS connections.
+	header_up Host recovery.internal
+	header_up -Cookie
+	header_up -Authorization
+	header_down -Set-Cookie
+	transport http {
+		tls_server_name recovery.internal
+		tls_trust_pool file {
+			pem_file /data/wallet-recovery/backend-ca.pem
+		}
+		tls_client_auth /data/wallet-recovery/edge.crt /data/wallet-recovery/edge.key
+		dial_timeout 3s
+		response_header_timeout 20s
+	}
+}

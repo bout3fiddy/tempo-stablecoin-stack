@@ -1,0 +1,27 @@
+# Sourced by deploy/recovery/operator (step_recovery_db) and deploy/recovery/tests/journal, so the
+# journal integration test upgrades with exactly the steps the operator applies. Needs only bash,
+# grep, awk and wc; it reads REPO, the repository root, and defines no other state.
+
+# One canonical operations.sql upgrade step: its own marker line up to the next marker or EOF,
+# never a suffix that also carries later steps. init.sql guards and includes each one separately.
+# Reports a refusal on stderr and returns 1; callers decide how to stop.
+recovery_migration() { # recovery_migration NAME OUTPUT
+  local source marker lines
+  (($# == 2)) && [[ -n $1 && -n $2 ]] || {
+    echo 'usage: recovery_migration NAME OUTPUT' >&2
+    return 1
+  }
+  [[ -n ${REPO:-} && -d $REPO ]] || { echo 'REPO must name the repository root' >&2; return 1; }
+  source=$REPO/server/recovery-service/operations.sql
+  marker="-- Migration: $1"
+  [[ -f $source ]] || { echo "missing $source" >&2; return 1; }
+  [[ $(grep -cxF -- "$marker" "$source") == 1 ]] || {
+    echo "missing canonical migration: $1" >&2
+    return 1
+  }
+  awk -v marker="$marker" '$0 == marker { inside = 1; print; next }
+    inside && /^-- Migration: / { exit }
+    inside { print }' "$source" > "$2" || { echo "cannot extract migration: $1" >&2; return 1; }
+  lines=$(wc -l < "$2") || return 1
+  ((lines > 1)) || { echo "empty canonical migration: $1" >&2; return 1; }
+}

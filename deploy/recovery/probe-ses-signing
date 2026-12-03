@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Read-only operator differential probe: SES GetEmailIdentity for SENDER, once through the AWS CLI
+# (botocore) and once through the runtime's own check (sesSenderCheck in
+# server/recovery-runtime/mail.ts, signed by server/pool-funding/aws.ts) with the same temporary
+# operator credentials (SSO or an assumed role). Prints only HTTP status, the AWS error type and
+# VerifiedForSendingStatus; never credentials or reply bodies. No send, enrollment or other write.
+# A CLI pass with a runtime SignatureDoesNotMatch means the runtime's canonical request differs
+# from AWS's; AccessDeniedException points at IAM instead. Exit 0 only when both legs pass.
+# Usage: bash deploy/recovery/probe-ses-signing recovery@demousd.example
+set -euo pipefail
+[[ $# == 1 && $1 =~ ^[a-zA-Z0-9_+.-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]] || exit 2
+cd "$(dirname "$0")/../.."
+export AWS_PAGER='' AWS_MAX_ATTEMPTS=1
+cli=$(aws --region eu-north-1 --cli-connect-timeout 5 --cli-read-timeout 15 \
+  sesv2 get-email-identity --email-identity "$1" --output json |
+  jq -r '.VerifiedForSendingStatus') || cli=refused
+echo "aws cli: VerifiedForSendingStatus=$cli"
+
+# The credentials reach node on descriptor 3 only, never argv, the environment or stdout.
+node --import tsx --input-type=module - "$1" "$cli" \
+  3< <(aws configure export-credentials --format process) <<'JS'
+import { readFileSync } from 'node:fs'
+import { sesSenderCheck } from './server/recovery-runtime/mail.ts'
+
+const [sender, cli] = process.argv.slice(2)
+const exported = JSON.parse(readFileSync(3, 'utf8'))
+const expiresAt = Date.parse(String(exported.Expiration ?? ''))
+
+if (!exported.SessionToken || !Number.isFinite(expiresAt)) {
+  console.error('Use temporary operator credentials (SSO or an assumed role).')
+  process.exit(2)
+}
+
+const role = {
+  accessKeyId: String(exported.AccessKeyId),
+  secretAccessKey: String(exported.SecretAccessKey),
+  sessionToken: String(exported.SessionToken),
+  expiresAt,
+}
+const replies = []
+const io = {
+  clock: { now: () => Date.now(), monotonic: () => performance.now() },
+  scheduler: { timeout: (ms) => AbortSignal.timeout(ms) },
+  async fetch(url, init) {
+    const { pathname } = new URL(url)
+
+    if (init.method !== 'GET' || !pathname.startsWith('/v2/email/identities/')) {
+      throw new Error('The probe is read-only')
+    }
+
+    const response = await fetch(url, init)
+    const type = (response.headers.get('x-amzn-errortype') ?? '').split(':')[0].slice(0, 64)
+    replies.push(`HTTP ${response.status}${type ? ` ${type}` : ''}`)
+    return response
+  },
+}
+const check = sesSenderCheck(io, async () => role, sender)
+let passed = false
+
+try {
+  await check(AbortSignal.timeout(15_000))
+  passed = true
+} catch (error) {
+  replies.push(`refused: ${error instanceof Error ? error.message.slice(0, 80) : 'unknown'}`)
+}
+
+console.log(`runtime signer: ${replies.join(', ') || 'no reply'}`)
+process.exit(passed && cli === 'true' ? 0 : 1)
+JS

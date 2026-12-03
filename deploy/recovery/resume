@@ -1,0 +1,190 @@
+# Sourced by deploy/recovery/operator. Resume the initial wallet recovery bootstrap after an apply
+# that failed part way: the signing key and the fence table exist, but the journal DB and the fence
+# row do not. Terraform may create those two only when live AWS state proves this authority was
+# never used. Each check reads authoritative state as the Terraform operator
+# (wallet_recovery.key_admin_arn, the only principal that may describe the key). A denied,
+# truncated or unexpected answer refuses. Nothing here writes, and the key is never replaced.
+#
+#   plan     The only recovery storage creates are this run's DB and fence row. The key and table
+#            are otherwise unchanged.
+#   key      This run's enabled customer secp256k1 SIGN_VERIFY key, in this account.
+#   table    This run's ACTIVE, deletion-protected fence table. A strongly consistent scan is empty.
+#   journal  No DB instance, snapshot (including the final one) or retained backup by its name.
+#   history  CloudTrail event history covers the key's and the table's whole lives: their own
+#            creation events are present and less than 89 days old. It records no successful Sign
+#            by the key, no successful create, restore, rename, modify or delete of the journal DB,
+#            and no delete or second create of the table.
+#
+# Anything else, such as a lost cursor under a used signer or a journal that once existed, still
+# refuses with "recovery storage requires reconciliation". Terraform creates the fence row only if
+# it does not exist, so a cursor written after this proof is never overwritten.
+
+RESUME_HISTORY_DAYS=89
+RESUME_EVENTS_MAX=2000
+RESUME_ANCHOR_SECONDS=900
+
+# AWS CLI timestamps: ISO 8601 with an optional fraction and offset, or epoch seconds.
+RESUME_JQ='def epoch: if type == "number" then floor else
+  capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?"
+    + "(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
+  | (.d + "Z" | fromdateiso8601) - (if .z == "Z" then 0 else
+      ((.z[1:3] | tonumber) * 3600 + (.z[4:6] | tonumber) * 60)
+      * (if .z[0:1] == "-" then -1 else 1 end) end) end;'
+
+resume_refuse() {
+  die "recovery storage requires reconciliation: $*"
+}
+
+# resume_plan PLAN_JSON: sets RESUME_KEY_ARN, RESUME_KEY_ID, RESUME_TABLE and RESUME_DB from the
+# saved plan's prior state, refreshed from AWS by the plan itself.
+resume_plan() {
+  local name=$RUN_ID-wallet-recovery facts
+  facts=$(jq -er --arg name "$name" --arg account "$ACCOUNT_ID" '
+    def actions($a): [.resource_changes[] | select(.address == $a) | .change.actions];
+    def prior($a): [.prior_state.values.root_module.resources[]? | select(.address == $a)
+      | .values];
+    def after($a): [.resource_changes[] | select(.address == $a) | .change.after];
+    ("^arn:aws:kms:eu-north-1:" + $account + ":key/"
+      + "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$") as $key_pattern
+    | prior("aws_kms_key.authority[0]") as $key
+    | prior("aws_dynamodb_table.authority[0]") as $table
+    | select(
+      all(actions("aws_kms_key.authority[0]")[]; . == ["no-op"])
+      and all(actions("aws_dynamodb_table.authority[0]")[]; . == ["no-op"])
+      and actions("aws_db_instance.authority[0]") == [["create"]]
+      and actions("aws_dynamodb_table_item.authority[0]") == [["create"]]
+      and (after("aws_db_instance.authority[0]") | length == 1 and .[0].identifier == $name)
+      and (after("aws_dynamodb_table_item.authority[0]")
+        | length == 1 and .[0].table_name == $name)
+      and ($key | length == 1 and (.[0].arn | test($key_pattern))
+        and .[0].arn == ("arn:aws:kms:eu-north-1:" + $account + ":key/" + .[0].key_id))
+      and ($table | length == 1 and .[0].name == $name
+        and .[0].arn == ("arn:aws:dynamodb:eu-north-1:" + $account + ":table/" + $name)))
+    | [$key[0].arn, $key[0].key_id, $table[0].name, $name] | @tsv' <<< "$1") ||
+    resume_refuse 'the plan is not the resume of an initial bootstrap'
+  IFS=$'\t' read -r RESUME_KEY_ARN RESUME_KEY_ID RESUME_TABLE RESUME_DB <<< "$facts"
+  [[ -n $RESUME_KEY_ID && $RESUME_TABLE == "$name" && $RESUME_DB == "$name" ]] ||
+    resume_refuse 'unexpected plan coordinates'
+}
+
+# Sets RESUME_KEY_CREATED (epoch seconds). Only the key admin may describe the key.
+resume_key() {
+  local out
+  out=$(aws kms describe-key --key-id "$RESUME_KEY_ARN" --output json) ||
+    resume_refuse 'cannot describe the recovery signing key as its admin'
+  RESUME_KEY_CREATED=$(jq -er --arg arn "$RESUME_KEY_ARN" --arg account "$ACCOUNT_ID" \
+    --arg description "$RUN_ID wallet recovery authority" "$RESUME_JQ"'
+    .KeyMetadata | select(.Arn == $arn and .AWSAccountId == $account and .Enabled == true
+      and .KeyState == "Enabled" and .KeyManager == "CUSTOMER" and .Origin == "AWS_KMS"
+      and .KeyUsage == "SIGN_VERIFY" and .KeySpec == "ECC_SECG_P256K1"
+      and .MultiRegion == false and .Description == $description)
+    | .CreationDate | epoch' <<< "$out") ||
+    resume_refuse "the signing key is not this run's enabled recovery key"
+}
+
+# Sets RESUME_TABLE_CREATED (epoch seconds) after proving the fence table holds no cursor.
+resume_table() {
+  local out
+  out=$(aws dynamodb describe-table --table-name "$RESUME_TABLE" --output json) ||
+    resume_refuse 'cannot describe the fence table'
+  RESUME_TABLE_CREATED=$(jq -er --arg name "$RESUME_TABLE" \
+    --arg arn "arn:aws:dynamodb:eu-north-1:$ACCOUNT_ID:table/$RESUME_TABLE" "$RESUME_JQ"'
+    .Table | select(.TableName == $name and .TableArn == $arn and .TableStatus == "ACTIVE"
+      and .KeySchema == [{AttributeName: "scope", KeyType: "HASH"}]
+      and .DeletionProtectionEnabled == true)
+    | .CreationDateTime | epoch' <<< "$out") ||
+    resume_refuse "the fence table is not this run's active, protected table"
+  out=$(aws dynamodb scan --table-name "$RESUME_TABLE" --consistent-read --select COUNT \
+    --output json) || resume_refuse 'cannot read the fence table'
+  jq -e '.Count == 0 and .ScannedCount == 0 and .LastEvaluatedKey == null' <<< "$out" \
+    > /dev/null || resume_refuse 'the fence table holds a cursor; never reset it'
+}
+
+# No journal by this name exists now, and none left a snapshot or a retained backup.
+resume_journal() {
+  local out check
+  for check in \
+    "describe-db-instances db-instance-id=$RESUME_DB DBInstances" \
+    "describe-db-snapshots db-instance-id=$RESUME_DB DBSnapshots" \
+    "describe-db-snapshots db-snapshot-id=$RESUME_DB-final DBSnapshots" \
+    "describe-db-instance-automated-backups db-instance-id=$RESUME_DB DBInstanceAutomatedBackups"
+  do
+    # shellcheck disable=SC2086 # each fixed check splits into its three words
+    set -- $check
+    out=$(aws rds "$1" --filters "Name=${2%%=*},Values=${2#*=}" --output json) ||
+      resume_refuse "cannot read RDS ($1)"
+    jq -e --arg list "$3" '.[$list] == []' <<< "$out" > /dev/null ||
+      resume_refuse "the recovery journal $RESUME_DB exists or existed ($1)"
+  done
+}
+
+# resume_events SOURCE NAME START END: sets RESUME_EVENTS to the successful records as a JSON
+# array. Refuses when the history is denied, unreadable or larger than one bounded read.
+resume_events() {
+  local out
+  out=$(aws cloudtrail lookup-events \
+    --lookup-attributes "AttributeKey=EventName,AttributeValue=$2" \
+    --start-time "$3" --end-time "$4" --max-items "$RESUME_EVENTS_MAX" --output json) ||
+    resume_refuse "cannot read the CloudTrail $2 history"
+  RESUME_EVENTS=$(jq -ce --arg source "$1" --arg name "$2" '
+    select(.NextToken == null) | .Events
+    | map(.CloudTrailEvent | fromjson | select(.eventSource == $source and .eventName == $name))
+    | map(select(.errorCode == null))' <<< "$out") ||
+    resume_refuse "the CloudTrail $2 history is unreadable or exceeds $RESUME_EVENTS_MAX events"
+}
+
+# resume_anchor SOURCE NAME CREATED FILTER: exactly one successful creation event matching FILTER
+# since the window start, close to the resource's own creation time.
+resume_anchor() {
+  resume_events "$1" "$2" "$RESUME_START" "$RESUME_END"
+  jq -e --argjson at "$3" --argjson slack "$RESUME_ANCHOR_SECONDS" --arg key "$RESUME_KEY_ID" \
+    --arg table "$RESUME_TABLE" "$RESUME_JQ"'map(select('"$4"')) | length == 1
+      and ((.[0].eventTime | epoch) - $at | fabs) <= $slack' <<< "$RESUME_EVENTS" > /dev/null ||
+    resume_refuse "CloudTrail does not record exactly one $2 for this resource; history uncertain"
+}
+
+resume_history() {
+  local name
+  RESUME_END=$(jq -n 'now | floor')
+  RESUME_START=$RESUME_KEY_CREATED
+  ((RESUME_TABLE_CREATED >= RESUME_START)) || RESUME_START=$RESUME_TABLE_CREATED
+  RESUME_START=$((RESUME_START - 3600))
+  ((RESUME_START > RESUME_END - RESUME_HISTORY_DAYS * 86400)) ||
+    resume_refuse "the key or table predates the $RESUME_HISTORY_DAYS-day CloudTrail history"
+  ((RESUME_KEY_CREATED <= RESUME_END && RESUME_TABLE_CREATED <= RESUME_END)) ||
+    resume_refuse 'creation times are in the future'
+  resume_anchor kms.amazonaws.com CreateKey "$RESUME_KEY_CREATED" \
+    '.responseElements.keyMetadata.keyId == $key'
+  resume_anchor dynamodb.amazonaws.com CreateTable "$RESUME_TABLE_CREATED" \
+    '.requestParameters.tableName == $table'
+  resume_events dynamodb.amazonaws.com DeleteTable "$RESUME_START" "$RESUME_END"
+  jq -e --arg table "$RESUME_TABLE" 'all(.[]; .requestParameters.tableName != $table)' \
+    <<< "$RESUME_EVENTS" > /dev/null || resume_refuse 'the fence table was deleted before'
+
+  # A successful signature that cannot be attributed to another key counts as this key's.
+  resume_events kms.amazonaws.com Sign "$RESUME_START" "$RESUME_END"
+  jq -e --arg arn "$RESUME_KEY_ARN" --arg id "$RESUME_KEY_ID" 'all(.[];
+      ([.resources[]?.ARN | strings] | length > 0 and all(.[]; . != $arn))
+      and (.requestParameters.keyId | IN($arn, $id) | not))' <<< "$RESUME_EVENTS" \
+    > /dev/null || resume_refuse 'the recovery signing key has signed; it is a live signer'
+  for name in CreateDBInstance CreateDBInstanceReadReplica RestoreDBInstanceFromDBSnapshot \
+    RestoreDBInstanceToPointInTime RestoreDBInstanceFromS3 ModifyDBInstance DeleteDBInstance; do
+    resume_events rds.amazonaws.com "$name" "$RESUME_START" "$RESUME_END"
+    jq -e --arg db "$RESUME_DB" 'all(.[];
+        [.requestParameters | .. | strings | ascii_downcase] | all(.[]; . != $db))' \
+      <<< "$RESUME_EVENTS" > /dev/null ||
+      resume_refuse "the recovery journal $RESUME_DB existed before ($name)"
+  done
+}
+
+# recovery_resume_bootstrap PLAN_JSON: return only when every proof above holds.
+recovery_resume_bootstrap() {
+  [[ -n $1 && $RECOVERY_INPUT != null ]] || resume_refuse 'no recovery configuration'
+  resume_plan "$1"
+  resume_key
+  resume_table
+  resume_journal
+  resume_history
+  note "resuming the initial recovery bootstrap: key $RESUME_KEY_ID never signed, the fence" \
+    "table is empty and $RESUME_DB never existed"
+}

@@ -1,0 +1,29 @@
+# Run inputs, rendered files, plans, state captures and AWS observations stay in private/.
+private/
+.terraform/
+*.tfbackend
+backend.hcl
+*.tfvars
+*.tfvars.json
+*.tfstate*
+terraform.tfstate.d/
+.terraform.tfstate.lock.info
+*.tfplan
+*.plan
+tfplan
+plan.out
+plan.json
+*.plan.json
+observed-*/
+.observing-*/
+state/
+retirement.json
+dns-handoff.json
+dns-detached.json
+attested-tls-*.json
+crash*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+# Do commit terraform/.terraform.lock.hcl.

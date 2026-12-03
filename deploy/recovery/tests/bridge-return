@@ -1,0 +1,267 @@
+#!/usr/bin/env bash
+# On a Linux Docker host, from this checkout: bash deploy/recovery/tests/bridge-return
+# The first run builds an amazonlinux:2023 fixture image (iproute, iptables-nft, jq, python3);
+# that build needs network. Later runs reuse it. The fixture is one --privileged, --network none
+# container: every interface, route and rule below lives in its own network namespaces.
+#
+# The wallet host as Stockholm showed it: primary ENI enp39s0 (10.94.1.10, main default route),
+# bridge ENI enp40s0 (10.94.0.33, no main-table route; table 10001 and `from 10.94.0.33 lookup
+# 10001` as amazon-ec2-net-utils installs them), rp_filter all=0 and enp40s0=2, and Docker's rule
+# shapes for the app: br-ingress 172.30.244.1/28, app 172.30.244.2 listening on 9443, the DOCKER
+# DNAT of 10.94.0.33:9443, the direct-access raw drop and MASQUERADE egress. A VPC namespace
+# bridges 10.94.0.0/24 (authority 10.94.0.189, enp40s0) and routes the primary subnet; like the
+# ENI source/destination check it drops primary-ENI packets whose source is not 10.94.1.10.
+# networkctl and systemctl are models: networkctl prints the status line bridge-return reads, and
+# its reload removes every policy rule networkd does not own (ManageForeignRoutingPolicyRules) and
+# installs the ENI rule plus [RoutingPolicyRule] drop-ins of 70-enp40s0.network.
+# Real: the kernel datapath (veth, bridge, conntrack, DNAT, connmark, policy routing, rp_filter),
+# iptables-nft and iproute2 from Amazon Linux 2023, and the actual deploy/recovery/bridge-return.
+# Checks, in order: the unrepaired host times out like Stockholm (SYN-ACK dropped on the primary
+# ENI); bridge-return repairs it; app egress and unmarked forwarding still use the primary ENI;
+# no listener on the primary address; a rerun changes nothing; a networkd reload keeps the rule; a
+# reboot (firewall lost) is repaired by the installed Docker hook; removing only the reply mark
+# restore breaks it again (negative control) and a rerun heals it; a stale tagged rule is replaced;
+# an address on no interface is refused; no recovery.env changes nothing.
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+command -v docker >/dev/null
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+cat > "$work/Dockerfile" <<'DOCKERFILE'
+FROM amazonlinux:2023
+RUN dnf -q -y install iproute iptables-nft jq python3 procps-ng sed grep gawk && dnf -q clean all
+DOCKERFILE
+image=demousd-recovery:bridge-return-$(sha256sum "$work/Dockerfile" | cut -c1-12)
+docker image inspect --format '{{.Id}}' "$image" >/dev/null 2>&1 ||
+  docker build -q -t "$image" - < "$work/Dockerfile" >/dev/null
+
+# The models of systemd-networkd and systemctl.
+mkdir "$work/bin"
+cat > "$work/bin/networkctl" <<'NETWORKCTL'
+#!/usr/bin/env bash
+set -euo pipefail
+state=/run/fixture
+case "$*" in
+  '--no-pager status enp40s0' | '--no-pager status enp39s0')
+    printf '%s\n' "  ● 3: $3" \
+      "            Network File: /run/systemd/network/70-$3.network" \
+      '                   State: routable (configured)'
+    ;;
+  reload | boot)
+    [[ $1 == boot ]] || echo reload >> "$state/networkctl.log"
+    ip -4 -j rule show | jq -r '.[] | .priority | select(. != 0 and . != 32766 and . != 32767)' |
+      while IFS= read -r priority; do ip rule del priority "$priority"; done
+    ip route replace 10.94.0.0/24 dev enp40s0 src 10.94.0.33 table 10001
+    ip route replace default via 10.94.0.1 dev enp40s0 table 10001
+    ip rule add from 10.94.0.33 lookup 10001 priority 10001
+    for conf in /etc/systemd/network/70-enp40s0.network.d/*.conf; do
+      [[ -e $conf ]] || continue
+      grep -qx '\[RoutingPolicyRule\]' "$conf"
+      ip rule add fwmark "$(sed -n 's/^FirewallMark=//p' "$conf")" \
+        lookup "$(sed -n 's/^Table=//p' "$conf")" priority "$(sed -n 's/^Priority=//p' "$conf")"
+    done
+    ;;
+  *) echo "unexpected networkctl $*" >&2; exit 1 ;;
+esac
+NETWORKCTL
+cat > "$work/bin/systemctl" <<'SYSTEMCTL'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $* == daemon-reload ]] || { echo "unexpected systemctl $*" >&2; exit 1; }
+echo daemon-reload >> /run/fixture/systemctl.log
+SYSTEMCTL
+chmod 0755 "$work/bin/networkctl" "$work/bin/systemctl"
+
+cat > "$work/inside" <<'INSIDE'
+set -euo pipefail
+export PATH=/fixture/bin:$PATH
+state=/run/fixture
+mkdir -p "$state"
+: > "$state/networkctl.log"
+: > "$state/systemctl.log"
+fail() { echo "FAIL: $*" >&2; exit 1; }
+veth() { # veth NAME NAMESPACE PEER PEER_NAMESPACE; '-' is the wallet host itself
+  ip link add "$1" type veth peer name "$3"
+  if [[ $2 != - ]]; then ip link set "$1" netns "$2"; fi
+  if [[ $4 != - ]]; then ip link set "$3" netns "$4"; fi
+}
+# Interfaces take rp_filter from their namespace's default; only enp40s0 gets Stockholm's 2.
+nofilter=(net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0)
+sysctl -qw "${nofilter[@]}"
+ip link set lo up
+for ns in vpc authority app; do
+  ip netns add "$ns"
+  ip -n "$ns" link set lo up
+  ip netns exec "$ns" sysctl -qw "${nofilter[@]}"
+done
+# A failed probe must end inside its own window: the app answers each SYN once and does not
+# retransmit SYN-ACKs later, so drop counts belong to the probe that caused them.
+ip netns exec app sysctl -qw net.ipv4.tcp_synack_retries=0
+
+# VPC: subnet 10.94.0.0/24 is one L2 segment; the primary subnet is routed. Source/destination
+# check: nothing leaves the primary ENI with another source than 10.94.1.10.
+ip -n vpc link add subnet type bridge
+ip -n vpc addr add 10.94.0.1/24 dev subnet
+ip -n vpc link set subnet up
+veth eth0 authority authority-port vpc
+veth enp40s0 - enp40s0-port vpc
+veth enp39s0 - uplink vpc
+for port in authority-port enp40s0-port; do
+  ip -n vpc link set "$port" master subnet up
+done
+ip -n vpc addr add 10.94.1.1/24 dev uplink
+ip -n vpc link set uplink up
+ip netns exec vpc sysctl -qw net.ipv4.ip_forward=1
+ip netns exec vpc iptables -w 5 -N ENI-CHECK
+ip netns exec vpc iptables -w 5 -A ENI-CHECK -j DROP
+ip netns exec vpc iptables -w 5 -A FORWARD -i uplink ! -s 10.94.1.10 -j ENI-CHECK
+ip -n authority addr add 10.94.0.189/24 dev eth0
+ip -n authority link set eth0 up
+ip -n authority route add default via 10.94.0.1
+
+# The wallet host's ENIs, as amazon-ec2-net-utils configures them.
+ip addr add 10.94.1.10/24 dev enp39s0
+ip link set enp39s0 up
+ip route add default via 10.94.1.1 dev enp39s0
+ip addr add 10.94.0.33/24 dev enp40s0 noprefixroute
+ip link set enp40s0 up
+networkctl boot
+sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.enp40s0.rp_filter=2
+
+# Docker's bridge network and the published listener, in Docker's rule shapes.
+ip link add br-ingress type bridge
+ip addr add 172.30.244.1/28 dev br-ingress
+ip link set br-ingress up
+veth eth0 app app-port -
+ip link set app-port master br-ingress up
+ip -n app addr add 172.30.244.2/28 dev eth0
+ip -n app link set eth0 up
+ip -n app route add default via 172.30.244.1
+iptables -w 5 -t nat -N DOCKER
+iptables -w 5 -t nat -A PREROUTING -m addrtype --dst-type LOCAL -j DOCKER
+iptables -w 5 -t nat -A DOCKER -d 10.94.0.33/32 ! -i br-ingress -p tcp --dport 9443 \
+  -j DNAT --to-destination 172.30.244.2:9443
+iptables -w 5 -t nat -A POSTROUTING -s 172.30.244.0/28 ! -o br-ingress -j MASQUERADE
+iptables -w 5 -t raw -A PREROUTING -d 172.30.244.2/32 ! -i br-ingress -j DROP
+
+serve() { # serve NAMESPACE ADDRESS PORT: answer each connection with its peer address
+  ip netns exec "$1" python3 -c '
+import socket, sys
+server = socket.create_server((sys.argv[1], int(sys.argv[2])))
+while True:
+    connection, peer = server.accept()
+    connection.sendall((peer[0] + "\n").encode())
+    connection.close()' "$2" "$3" &
+}
+serve app 172.30.244.2 9443
+serve authority 10.94.0.189 7000
+connect() { # connect NAMESPACE ADDRESS PORT -> the peer address the server saw; 1 on timeout
+  ip netns exec "$1" python3 -c '
+import socket, sys
+connection = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=2.5)
+print(connection.recv(64).decode().strip())' "$2" "$3" 2>/dev/null
+}
+for ((i = 0; i < 50; i++)); do
+  if connect app 172.30.244.2 9443 >/dev/null && connect authority 10.94.0.189 7000 >/dev/null
+  then
+    break
+  fi
+  sleep 0.1
+done
+((i < 50)) || fail 'fixture listeners did not start'
+dropped() { ip netns exec vpc iptables -w 5 -nvxL ENI-CHECK | awk 'NR == 3 { print $1 }'; }
+reply_dev() { # reply_dev [MARK]: the route of the app's reply to the authority, before reverse NAT
+  ip -4 -j route get 10.94.0.189 from 172.30.244.2 iif br-ingress ${1:+mark "$1"} |
+    jq -er '.[0].dev'
+}
+bridge() { # the authority's connection to the bridge listener; the app sees the authority
+  [[ $(connect authority 10.94.0.33 9443) == 10.94.0.189 ]]
+}
+tagged() {
+  iptables -w 5 -t mangle -S PREROUTING | grep -c -- '--comment demousd-bridge-return' || :
+}
+fwmark_rules() { ip -4 -j rule show | jq '[.[] | select(has("fwmark"))] | length'; }
+snapshot() {
+  iptables -w 5 -t mangle -S
+  ip -4 rule show
+  find /etc/systemd -type f -exec sha256sum {} +
+  cat "$state/networkctl.log" "$state/systemctl.log"
+}
+mkdir -p /etc/demousd
+echo RECOVERY_BRIDGE_IP=10.94.0.33 > /etc/demousd/recovery.env
+return_path() { bash /opt/demousd/deploy/recovery/bridge-return; }
+
+echo 'Stockholm before the repair: the SYN-ACK leaves the primary ENI and is dropped.'
+[[ $(reply_dev) == enp39s0 ]] || fail 'fixture does not route the reply like Stockholm'
+before=$(dropped)
+if bridge; then fail 'the unrepaired fixture connected; it does not model Stockholm'; fi
+(($(dropped) > before)) || fail 'the timeout was not the source/destination check'
+
+echo 'Repair.'
+return_path
+bridge || fail 'no connection after bridge-return'
+[[ $(reply_dev) == enp39s0 && $(reply_dev 0x9443) == enp40s0 ]] ||
+  fail 'unmarked forwarding changed, or marked replies do not use the bridge ENI'
+before=$(dropped)
+bridge || fail 'second connection failed'
+(($(dropped) == before)) || fail 'a repaired reply still left the primary ENI'
+[[ $(connect app 10.94.0.189 7000) == 10.94.1.10 ]] || fail 'app egress no longer uses enp39s0'
+if connect vpc 10.94.1.10 9443 >/dev/null; then fail 'listener reachable on the primary ENI'; fi
+[[ $(tagged) == 2 && $(fwmark_rules) == 1 ]] || fail 'unexpected marks or rules after repair'
+[[ $(cat "$state/networkctl.log") == reload && $(cat "$state/systemctl.log") == daemon-reload ]] ||
+  fail 'expected exactly one networkd reload and one systemd reload'
+
+echo 'Rerun: no change.'
+expected=$(snapshot)
+return_path
+[[ $(snapshot) == "$expected" ]] || fail 'a rerun changed state'
+
+echo 'A networkd reload removes foreign rules and keeps this one.'
+ip rule add fwmark 0x1 lookup 10001 priority 9000
+networkctl reload
+[[ $(fwmark_rules) == 1 ]] || fail 'the fixture networkd does not remove foreign rules'
+bridge || fail 'the rule did not survive a networkd reload'
+
+echo 'Reboot: the firewall is gone, networkd restores the rule, the Docker hook the marks.'
+iptables -w 5 -t mangle -F PREROUTING
+networkctl boot
+if bridge; then fail 'connected without connection marks'; fi
+hook=/etc/systemd/system/docker.service.d/demousd-bridge-return.conf
+hook=$(sed -n 's/^ExecStartPost=-//p' "$hook")
+[[ $hook == '/bin/bash /opt/demousd/deploy/recovery/bridge-return' ]] || fail "hook: $hook"
+$hook
+bridge || fail 'the Docker start hook did not restore the return path'
+
+echo 'Negative control: without the reply mark restore the connection times out again.'
+iptables -w 5 -t mangle -D PREROUTING -m conntrack --ctdir REPLY -m connmark \
+  --mark 0x9443/0xffff -m comment --comment demousd-bridge-return -j CONNMARK --restore-mark \
+  --nfmask 0xffff --ctmask 0xffff
+before=$(dropped)
+if bridge; then fail 'connected without the reply mark restore'; fi
+(($(dropped) > before)) || fail 'the control did not fail at the source/destination check'
+return_path
+bridge || fail 'a rerun did not heal the missing restore'
+
+echo 'A stale tagged rule from another interface is replaced.'
+iptables -w 5 -t mangle -I PREROUTING -i enp39s0 -p tcp --dport 9443 \
+  -m comment --comment demousd-bridge-return -j CONNMARK --set-xmark 0x9443/0xffff
+return_path
+[[ $(tagged) == 2 ]] || fail 'the stale rule remained'
+[[ $(iptables -w 5 -t mangle -S PREROUTING) != *'-i enp39s0'* ]] || fail 'stale rule kept'
+bridge || fail 'no connection after replacing the stale rule'
+
+echo 'Refusals.'
+expected=$(snapshot)
+echo RECOVERY_BRIDGE_IP=10.94.0.34 > /etc/demousd/recovery.env
+if out=$(return_path 2>&1); then fail 'accepted an address on no interface'; fi
+[[ $out == *'no single interface holds 10.94.0.34'* ]] || fail "unexpected refusal: $out"
+rm /etc/demousd/recovery.env
+[[ $(return_path) == *'nothing to route'* ]] || fail 'no recovery.env was not a no-op'
+[[ $(snapshot) == "$expected" ]] || fail 'a refusal or no-op changed state'
+echo 'bridge-return acceptance passed.'
+INSIDE
+
+docker run --rm --privileged --network none --pull never \
+  -v "$PWD/deploy/recovery:/opt/demousd/deploy/recovery:ro" -v "$work:/fixture:ro" \
+  "$image" bash /fixture/inside

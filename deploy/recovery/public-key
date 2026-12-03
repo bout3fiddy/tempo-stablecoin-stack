@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Provisioning, on the recovery instance via deploy.sh's remote(): pass the key ARN from the
+# Terraform output. Return only the public SPKI in base64. Derive and retain the expected signer
+# independently on the operator side; never let service startup pin whatever KMS just returned.
+# The subsequent fixed-challenge release check uses the protocol adapter with that expected pin.
+set -euo pipefail
+[[ $# == 1 && $1 =~ ^arn:aws:kms:eu-north-1:[0-9]{12}:key/[0-9a-f-]{36}$ ]] || exit 2
+
+env -i PATH="$PATH" AWS_PAGER='' AWS_MAX_ATTEMPTS=3 \
+  AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
+  aws --region eu-north-1 --cli-connect-timeout 5 --cli-read-timeout 15 \
+  kms get-public-key --key-id "$1" --output json |
+  jq -er --arg arn "$1" 'select(.KeyId == $arn and .KeySpec == "ECC_SECG_P256K1"
+    and .KeyUsage == "SIGN_VERIFY" and (.SigningAlgorithms | index("ECDSA_SHA_256") != null))
+    | .PublicKey | strings | select(length > 0)'
