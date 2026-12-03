@@ -43,6 +43,32 @@ paying twice. Most of this repository is the machinery that proves that claim.
 - **Operations.** Everything runs in Docker. Terraform and `deploy.sh` stand up a single-host AWS
   deployment with keys in KMS, and a backup and restore path that is rehearsed by the checks.
 
+## System design
+
+One host runs the wallet API, the workers and the simulated bank ledger; Tempo finalizes every token
+movement.
+
+![Architecture: browser wallet, wallet API, Postgres and workers on one host, and Tempo](design/diagrams/architecture.png)
+
+**Deposit.** The bank credit, the issuer's debt and the mint job commit together. A worker signs one
+mint, and the matching final event closes the debt.
+
+![Deposit: from a bank credit to minted supply](design/diagrams/deposit.png)
+
+**Send.** The passkey signs the reviewed terms, the sponsor co-signs, and the signed bytes are saved
+before they are broadcast, so a timeout is resolved by looking up the saved hash.
+
+![Send: holder signature, fee sponsor and crash-safe broadcast](design/diagrams/transfer.png)
+
+**Redeem.** A final burn books a payable, and the bank pays it once, keyed by the redemption ID.
+
+![Redeem: from a final burn to a bank payment](design/diagrams/redemption.png)
+
+**Books.** Bank cash equals token supply plus deposits waiting to mint plus redemptions waiting to
+pay, at every checkpoint.
+
+![Balance sheet at each checkpoint of a deposit, send and redemption](design/diagrams/balance-sheet.png)
+
 [design/design.md](design/design.md) explains how it fits together, the key decisions and their
 trade-offs.
 

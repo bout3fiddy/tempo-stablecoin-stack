@@ -1,6 +1,6 @@
 # Repository guidance
 
-Read `README.md` and the design in `design/design.md`. `design/` holds only that file.
+Read `README.md` and the design in `design/design.md`. `design/` holds only that file and the diagrams the README shows (`design/diagrams/`).
 
 Call a change complete only from the running app, with its receipts reconciled against the ledger.
 Preserve other workers' edits. Keep secrets, private keys, raw agent traces and raw audit reports
